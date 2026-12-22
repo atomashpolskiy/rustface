@@ -360,24 +360,46 @@ impl Overlap {
 fn non_maximum_suppression(mut faces: Vec<FaceInfo>, iou_thresh: f32) -> Vec<FaceInfo> {
     faces.sort_by(|a, b| b.score().total_cmp(&a.score()));
 
-    let mut selected = 0;
-    while selected < faces.len() {
-        let bbox = *faces[selected].bbox();
-        let mut score = faces[selected].score();
-        // Move the faces that are not merged forward.
-        let mut num_kept = selected + 1;
-        for i in selected + 1..faces.len() {
-            if intersection_over_union(&bbox, faces[i].bbox()) > iou_thresh {
-                score += faces[i].score();
-            } else {
-                faces[num_kept] = faces[i];
-                num_kept += 1;
-            }
+    // Vertical positions, to quickly find the faces that may overlap.
+    let mut positions: Vec<(i32, usize)> =
+        faces.iter().map(|face| face.bbox().y()).zip(0..).collect();
+    positions.sort_unstable();
+
+    let mut is_merged = vec![false; faces.len()];
+    let mut merged = Vec::new();
+    for selected in 0..faces.len() {
+        if is_merged[selected] {
+            continue;
         }
-        faces.truncate(num_kept);
+        let bbox = *faces[selected].bbox();
+
+        // The intersection over union of two rectangles is at most the height of their intersection divided by the
+        // height of the tallest one. So for the threshold to be exceeded, the height of the other rectangle has to be
+        // less than `height / thresh`. Of that height, less than a fraction `1 - thresh` can stick out.
+        let reach = (bbox.height() as f32 * (1.0 - iou_thresh) / iou_thresh) as i32 + 1;
+        let start = positions.partition_point(|&(y, _)| y < bbox.y().saturating_sub(reach));
+        let nearby = positions[start..]
+            .iter()
+            .take_while(|&&(y, _)| y <= bbox.y().saturating_add(reach));
+
+        merged.clear();
+        merged.extend(nearby.map(|&(_, i)| i).filter(|&i| {
+            i > selected
+                && !is_merged[i]
+                && intersection_over_union(&bbox, faces[i].bbox()) > iou_thresh
+        }));
+        // The order in which scores are added up may affect the last digits of the outcome.
+        merged.sort_unstable();
+        let mut score = faces[selected].score();
+        for &i in &merged {
+            is_merged[i] = true;
+            score += faces[i].score();
+        }
         faces[selected].set_score(score);
-        selected += 1;
     }
+
+    let mut is_merged = is_merged.into_iter();
+    faces.retain(|_| is_merged.next() == Some(false));
     faces
 }
 
@@ -464,5 +486,45 @@ mod tests {
         let merged: Vec<_> = merged.iter().map(|f| (f.bbox().x(), f.score())).collect();
         assert_eq!(merged, [(0, 5.0), (9, 3.0), (50, 2.5)]);
         assert!(non_maximum_suppression(Vec::new(), 0.5).is_empty());
+    }
+
+    #[test]
+    fn faces_are_merged_according_to_the_definition() {
+        let mut state = 1u32;
+        let mut random = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % n
+        };
+        for thresh in [0.3, 0.8] {
+            let faces: Vec<FaceInfo> = (0..1000)
+                .map(|_| {
+                    let (x, y) = (random(100) as i32 - 10, random(100) as i32 - 10);
+                    let (width, height) = (20 + random(20), 20 + random(20));
+                    // There are faces with the same score.
+                    FaceInfo::with(
+                        Rectangle::new(x, y, width, height),
+                        f64::from(random(500)) / 7.0,
+                    )
+                })
+                .collect();
+
+            let mut expected = Vec::new();
+            let mut rest = faces.clone();
+            rest.sort_by(|a, b| b.score().total_cmp(&a.score()));
+            while !rest.is_empty() {
+                let mut best = rest.remove(0);
+                let bbox = *best.bbox();
+                rest.retain(|face| {
+                    let is_merged = intersection_over_union(&bbox, face.bbox()) > thresh;
+                    if is_merged {
+                        best.set_score(best.score() + face.score());
+                    }
+                    !is_merged
+                });
+                expected.push(best);
+            }
+            assert!(expected.len() < faces.len());
+            assert_eq!(non_maximum_suppression(faces, thresh), expected);
+        }
     }
 }
