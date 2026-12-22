@@ -104,6 +104,11 @@ impl FaceInfo {
     }
 
     #[inline]
+    pub(crate) fn with(bbox: Rectangle, score: f64) -> Self {
+        FaceInfo { bbox, score }
+    }
+
+    #[inline]
     pub fn bbox(&self) -> &Rectangle {
         &self.bbox
     }

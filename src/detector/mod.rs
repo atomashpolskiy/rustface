@@ -184,6 +184,8 @@ struct LabScanner {
     resizer: Resizer,
     scaled: Vec<u8>,
     feature_map: LabBoostedFeatureMap,
+    /// Horizontal position and score of the selected windows in a row.
+    selected: Vec<(usize, f32)>,
 }
 
 impl LabScanner {
@@ -192,6 +194,7 @@ impl LabScanner {
             resizer: Resizer::default(),
             scaled: Vec::new(),
             feature_map: LabBoostedFeatureMap::new(),
+            selected: Vec::new(),
         }
     }
 
@@ -222,22 +225,24 @@ impl LabScanner {
 
         let size = (WINDOW_SIZE as f32 / scale + 0.5) as u32;
         for y in (0..=max_y).step_by(step_y as usize) {
-            for x in (0..=max_x).step_by(step_x as usize) {
-                for (classifier, candidates) in classifiers.iter().zip(&mut *candidates) {
-                    if let Some(score) =
-                        classifier.classify(&image, &self.feature_map, x, y, WINDOW_SIZE)
-                    {
-                        let mut face = FaceInfo::new();
-                        *face.bbox_mut() = Rectangle::new(
-                            (x as f32 / scale + 0.5) as i32,
-                            (y as f32 / scale + 0.5) as i32,
-                            size,
-                            size,
-                        );
-                        face.set_score(f64::from(score));
-                        candidates.push(face);
-                    }
-                }
+            for (classifier, candidates) in classifiers.iter().zip(&mut *candidates) {
+                classifier.classify_row(
+                    &image,
+                    &self.feature_map,
+                    (0..=max_x).step_by(step_x as usize),
+                    y,
+                    WINDOW_SIZE,
+                    &mut self.selected,
+                );
+                candidates.extend(self.selected.iter().map(|&(x, score)| {
+                    let bbox = Rectangle::new(
+                        (x as f32 / scale + 0.5) as i32,
+                        (y as f32 / scale + 0.5) as i32,
+                        size,
+                        size,
+                    );
+                    FaceInfo::with(bbox, f64::from(score))
+                }));
             }
         }
     }
@@ -279,15 +284,13 @@ impl WindowClassifier {
         let (x, y) = (bbox.x().max(0) as f32, bbox.y().max(0) as f32);
         let (w, h) = (bbox.width() as f32, bbox.height() as f32);
         let size = ((prediction.size * 2.0 - 1.0) * w + w + 0.5).floor();
-        let mut face = FaceInfo::new();
-        *face.bbox_mut() = Rectangle::new(
+        let bbox = Rectangle::new(
             ((prediction.x * 2.0 - 1.0) * w + x + (w - size) * 0.5 + 0.5).floor() as i32,
             ((prediction.y * 2.0 - 1.0) * h + y + (h - size) * 0.5 + 0.5).floor() as i32,
             size as u32,
             size as u32,
         );
-        face.set_score(f64::from(prediction.score));
-        Some(face)
+        Some(FaceInfo::with(bbox, f64::from(prediction.score)))
     }
 
     /// Scale a part of the image to the size of a window. Anything outside of the image is black.
@@ -450,12 +453,7 @@ mod tests {
 
     #[test]
     fn overlapping_faces_are_merged() {
-        let face = |x, y, size, score| {
-            let mut face = FaceInfo::new();
-            *face.bbox_mut() = Rectangle::new(x, y, size, size);
-            face.set_score(score);
-            face
-        };
+        let face = |x, y, size, score| FaceInfo::with(Rectangle::new(x, y, size, size), score);
         let merged = non_maximum_suppression(
             vec![
                 face(1, 1, 10, 1.0),

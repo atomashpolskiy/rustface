@@ -31,7 +31,7 @@ const FEATURE_SIZE: usize = 3 * RECT_SIZE;
 pub struct LabBoostedFeatureMap {
     width: usize,
     /// The value of the feature at every position, as far as the feature fits in the image.
-    /// Rows have the width of the image. The contents of their last few columns are not meaningful.
+    /// Rows have the width of the image, but their last few columns are not used.
     values: Vec<u8>,
     /// Circular buffer with the sums of the rectangles for the rows of the image that are needed to compute a row of
     /// features. The sum of a rectangle is stored at the position of its top left corner.
@@ -48,15 +48,10 @@ impl LabBoostedFeatureMap {
         }
     }
 
-    /// The width of the image, and thereby the distance between vertically adjacent features in `values`.
+    /// The values of the features in a row of the image.
     #[inline]
-    pub fn width(&self) -> usize {
-        self.width
-    }
-
-    #[inline]
-    pub fn values(&self) -> &[u8] {
-        &self.values
+    pub fn row(&self, y: usize) -> &[u8] {
+        &self.values[y * self.width..][..self.width - FEATURE_SIZE + 1]
     }
 
     /// Compute the features of an image, which has to be large enough for at least one.
@@ -168,7 +163,7 @@ mod tests {
             let width = width as usize;
             for y in 0..=height as usize - 9 {
                 for x in 0..=width - 9 {
-                    assert_eq!(map.values()[y * width + x], feature(&image, x, y));
+                    assert_eq!(map.row(y)[x], feature(&image, x, y));
                 }
             }
         }

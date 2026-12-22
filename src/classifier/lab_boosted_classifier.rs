@@ -38,7 +38,7 @@ pub struct Feature {
     pub x: u8,
     pub y: u8,
     /// How much each value of the feature contributes to the score.
-    pub weights: Box<[f32; 256]>,
+    pub weights: [f32; 256],
 }
 
 impl LabBoostedClassifier {
@@ -52,30 +52,46 @@ impl LabBoostedClassifier {
         LabBoostedClassifier { groups }
     }
 
-    /// Classify the window of the given size at (x, y).
-    /// Returns its score, or `None` if it is not a face.
-    pub fn classify(
+    /// Classify a row of windows of the given size, which start at (x, y) for each x in `windows`.
+    /// Stores the position and score of the ones that may be a face in `selected`.
+    ///
+    /// Computing a feature for all windows before moving on to the next one is much faster than doing it the other way
+    /// around: the feature values are next to each other in memory, and the processor does not have to wait for the
+    /// score of a window to be updated before it can handle the next feature.
+    pub fn classify_row(
         &self,
         image: &ImageData<'_>,
         feature_map: &LabBoostedFeatureMap,
-        x: usize,
+        windows: impl Iterator<Item = usize>,
         y: usize,
         size: usize,
-    ) -> Option<f32> {
-        let width = feature_map.width();
-        let values = &feature_map.values()[y * width + x..];
+        selected: &mut Vec<(usize, f32)>,
+    ) {
+        selected.clear();
+        selected.extend(windows.map(|x| (x, 0.0)));
 
-        let mut score = 0.0;
         for group in &self.groups {
             for feature in &group.features {
-                let value = values[usize::from(feature.y) * width + usize::from(feature.x)];
-                score += feature.weights[usize::from(value)];
+                let values = &feature_map.row(y + usize::from(feature.y))[usize::from(feature.x)..];
+                for (x, score) in selected.iter_mut() {
+                    *score += feature.weights[usize::from(values[*x])];
+                }
             }
-            if score < group.thresh {
-                return None;
+
+            // Drop the windows that are rejected.
+            let mut num_kept = 0;
+            for i in 0..selected.len() {
+                let window = selected[i];
+                selected[num_kept] = window;
+                num_kept += usize::from(window.1 >= group.thresh);
+            }
+            selected.truncate(num_kept);
+            if selected.is_empty() {
+                return;
             }
         }
-        (std_dev(image, x, y, size) > MIN_STD_DEV).then_some(score)
+
+        selected.retain(|&(x, _)| std_dev(image, x, y, size) > MIN_STD_DEV);
     }
 }
 
