@@ -18,7 +18,6 @@ edition = "2024"
 rust-version = "1.88"
 
 [dependencies]
-num = "0.3"
 rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]

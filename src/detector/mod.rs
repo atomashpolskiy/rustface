@@ -302,9 +302,14 @@ impl FuStDetector {
             let size = (self.wnd_size as f32 / scale_factor + 0.5) as u32;
             for y in (0..=max_y).step_by(self.slide_wnd_step_y as usize) {
                 for x in (0..=max_x).step_by(self.slide_wnd_step_x as usize) {
-                    let window = Rectangle::new(x as i32, y as i32, self.wnd_size, self.wnd_size);
                     for (classifier, candidates) in classifiers.iter().zip(&mut candidates) {
-                        let score = classifier.classify(feature_map, window);
+                        let score = classifier.classify(
+                            &image_scaled,
+                            feature_map,
+                            x as usize,
+                            y as usize,
+                            self.wnd_size as usize,
+                        );
                         if score.is_positive() {
                             let mut face = FaceInfo::new();
                             *face.bbox_mut() = Rectangle::new(

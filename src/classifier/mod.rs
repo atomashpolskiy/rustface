@@ -19,7 +19,7 @@
 mod lab_boosted_classifier;
 mod surf_mlp_classifier;
 
-pub use self::lab_boosted_classifier::LabBoostedClassifier;
+pub use self::lab_boosted_classifier::{Feature, Group, LabBoostedClassifier};
 pub use self::surf_mlp_classifier::SurfMlpBuffers;
 pub use self::surf_mlp_classifier::SurfMlpClassifier;
 

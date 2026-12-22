@@ -21,7 +21,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::classifier::{LabBoostedClassifier, SurfMlpClassifier};
+use crate::classifier::{Feature, Group, LabBoostedClassifier, SurfMlpClassifier};
 use crate::feat::SurfMlpFeatureMap;
 
 /// A trained face detection model.
@@ -167,22 +167,35 @@ impl<R: Read> ModelReader<R> {
             )));
         }
 
-        let mut classifier = LabBoostedClassifier::new();
-        let positions = 0..=LabBoostedClassifier::MAX_FEATURE_OFFSET;
+        let mut positions = Vec::new();
         for _ in 0..num_features {
-            let (x, y) = (self.read_i32()?, self.read_i32()?);
-            if !positions.contains(&x) || !positions.contains(&y) {
-                return Err(invalid(format!(
-                    "LAB feature at ({x}, {y}) is outside of the window"
-                )));
-            }
-            classifier.add_feature(x, y);
+            positions.push((self.read_lab_offset()?, self.read_lab_offset()?));
         }
         let thresholds = self.read_f32s(num_features)?;
-        for thresh in thresholds {
-            classifier.add_base_classifier(self.read_f32s(256)?, thresh);
+
+        let mut groups = Vec::new();
+        let (positions, _) = positions.as_chunks::<{ LabBoostedClassifier::GROUP_SIZE }>();
+        let (thresholds, _) = thresholds.as_chunks::<{ LabBoostedClassifier::GROUP_SIZE }>();
+        for (positions, thresholds) in positions.iter().zip(thresholds) {
+            let mut features = Vec::new();
+            for &(x, y) in positions {
+                let weights = self.read_f32s(256)?.try_into().expect("256 weights");
+                features.push(Feature { x, y, weights });
+            }
+            groups.push(Group {
+                features: features.try_into().ok().expect("complete group"),
+                // The other thresholds are not used.
+                thresh: thresholds[LabBoostedClassifier::GROUP_SIZE - 1],
+            });
         }
-        Ok(classifier)
+        Ok(LabBoostedClassifier::new(groups))
+    }
+
+    fn read_lab_offset(&mut self) -> io::Result<u8> {
+        match u8::try_from(self.read_i32()?) {
+            Ok(offset @ 0..=LabBoostedClassifier::MAX_FEATURE_OFFSET) => Ok(offset),
+            _ => Err(invalid("LAB feature is outside of the window")),
+        }
     }
 
     fn read_surf_mlp(&mut self) -> io::Result<SurfMlpClassifier> {

@@ -17,65 +17,107 @@
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
 use super::Score;
-use crate::Rectangle;
+use crate::ImageData;
 use crate::feat::LabBoostedFeatureMap;
 
+/// Windows with a lower standard deviation do not contain enough detail to be a face.
+const MIN_STD_DEV: f64 = 10.0;
+
+/// A cascade of groups of LAB features.
 pub struct LabBoostedClassifier {
-    features: Vec<(i32, i32)>,
-    base_classifiers: Vec<BaseClassifier>,
+    groups: Vec<Group>,
 }
 
-struct BaseClassifier {
-    weights: Vec<f32>,
-    thresh: f32,
+/// The score so far is compared to a threshold after each group of features.
+pub struct Group {
+    pub features: [Feature; LabBoostedClassifier::GROUP_SIZE],
+    pub thresh: f32,
+}
+
+pub struct Feature {
+    /// Position relative to the window.
+    pub x: u8,
+    pub y: u8,
+    /// How much each value of the feature contributes to the score.
+    pub weights: Box<[f32; 256]>,
 }
 
 impl LabBoostedClassifier {
-    /// The score is compared to a threshold after every group of this many features.
+    /// The number of features in a group.
     pub const GROUP_SIZE: usize = 10;
 
     /// Features cover 9x9 pixels, and have to fit in a window.
-    pub const MAX_FEATURE_OFFSET: i32 = 40 - 9;
+    pub const MAX_FEATURE_OFFSET: u8 = 40 - 9;
 
-    #[inline]
-    pub fn new() -> Self {
-        LabBoostedClassifier {
-            features: Vec::new(),
-            base_classifiers: Vec::new(),
+    pub fn new(groups: Vec<Group>) -> Self {
+        LabBoostedClassifier { groups }
+    }
+
+    /// Classify the window of the given size at (x, y).
+    pub fn classify(
+        &self,
+        image: &ImageData<'_>,
+        feature_map: &LabBoostedFeatureMap,
+        x: usize,
+        y: usize,
+        size: usize,
+    ) -> Score {
+        let width = feature_map.width();
+        let values = &feature_map.values()[y * width + x..];
+
+        let mut score = 0.0;
+        for group in &self.groups {
+            for feature in &group.features {
+                let value = values[usize::from(feature.y) * width + usize::from(feature.x)];
+                score += feature.weights[usize::from(value)];
+            }
+            // Written such that NaN is rejected.
+            if !(score >= group.thresh) {
+                return Score {
+                    positive: false,
+                    score,
+                };
+            }
         }
-    }
-
-    #[inline]
-    pub fn add_feature(&mut self, x: i32, y: i32) {
-        self.features.push((x, y));
-    }
-
-    #[inline]
-    pub fn add_base_classifier(&mut self, weights: Vec<f32>, thresh: f32) {
-        self.base_classifiers
-            .push(BaseClassifier { weights, thresh })
+        Score {
+            positive: std_dev(image, x, y, size) > MIN_STD_DEV,
+            score,
+        }
     }
 }
 
-const K_STDDEV_THRESH: f64 = 10.0;
-
-impl LabBoostedClassifier {
-    pub fn classify(&self, feature_map: &LabBoostedFeatureMap, roi: Rectangle) -> Score {
-        let mut positive = true;
-        let mut score = 0.0;
-
-        let mut i = 0;
-        while positive && i < self.base_classifiers.len() {
-            for _ in 0..Self::GROUP_SIZE {
-                let (offset_x, offset_y) = self.features[i];
-                let feature_val = feature_map.get_feature_val(offset_x, offset_y, roi);
-                score += self.base_classifiers[i].weights[feature_val as usize];
-                i += 1;
-            }
-            positive = score >= self.base_classifiers[i - 1].thresh;
+/// The standard deviation of the pixels in a window.
+fn std_dev(image: &ImageData<'_>, x: usize, y: usize, size: usize) -> f64 {
+    let (mut sum, mut sum_of_squares) = (0, 0);
+    for row in image
+        .data()
+        .chunks_exact(image.width() as usize)
+        .skip(y)
+        .take(size)
+    {
+        for &pixel in &row[x..][..size] {
+            let pixel = u32::from(pixel);
+            sum += pixel;
+            sum_of_squares += pixel * pixel;
         }
-        positive = positive && (feature_map.get_std_dev(roi) > K_STDDEV_THRESH);
+    }
+    let area = (size * size) as f64;
+    let mean = f64::from(sum) / area;
+    (f64::from(sum_of_squares) / area - mean * mean).sqrt()
+}
 
-        Score { positive, score }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn std_dev_only_considers_the_window() {
+        let mut pixels = [255; 5 * 4];
+        for (i, pixel) in [2, 4, 4, 4, 5, 5, 7, 9, 5].into_iter().enumerate() {
+            pixels[(1 + i / 3) * 5 + 1 + i % 3] = pixel;
+        }
+        // The first 8 numbers are known to have a mean of 5 and a standard deviation of 2.
+        let std_dev = std_dev(&ImageData::new(&pixels, 5, 4), 1, 1, 3);
+        assert!((std_dev - (32.0f64 / 9.0).sqrt()).abs() < 1e-9);
     }
 }
