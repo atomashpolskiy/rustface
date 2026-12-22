@@ -16,6 +16,19 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
+//! Face detection, based on the SeetaFace engine.
+//!
+//! ```no_run
+//! # let (bytes, width, height) = (vec![0; 640 * 480], 640, 480);
+//! let mut detector = rustface::create_detector("/path/to/model")?;
+//! // The pixels of a grayscale image, one byte for each.
+//! let image = rustface::ImageData::new(&bytes, width, height);
+//! for face in detector.detect(&image) {
+//!     println!("found face with score {} at {:?}", face.score(), face.bbox());
+//! }
+//! # Ok::<(), std::io::Error>(())
+//! ```
+
 #![forbid(unsafe_code)]
 
 mod classifier;
@@ -95,7 +108,7 @@ pub trait Detector {
 
     /// Set the factor between adjacent scales of image pyramid.
     ///
-    /// The value of the factor lies in (0.1, 0.99). For example, when it is set as 0.5,
+    /// The value of the factor lies in [0.01, 0.99]. For example, when it is set as 0.5,
     /// an input image of size w x h will be resized to 0.5w x 0.5h, 0.25w x 0.25h,  0.125w x 0.125h, etc.
     ///
     /// # Panics
@@ -117,3 +130,7 @@ pub trait Detector {
     /// Panics if `thresh` is less than or equal to 0.
     fn set_score_thresh(&mut self, thresh: f64);
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
