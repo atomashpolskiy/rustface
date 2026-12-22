@@ -16,11 +16,13 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-use crate::feat::{SurfFeature, SurfMlpFeatureMap};
+use crate::feat::{Rows, SurfFeature, SurfMlpFeatureMap};
 
 /// A multilayer perceptron with SURF features as input.
 pub struct SurfMlpClassifier {
     features: Vec<SurfFeature>,
+    /// The rows of the feature map that are needed for these features.
+    rows: Rows,
     thresh: f32,
     hidden_layers: Vec<Layer>,
     output_layer: Layer,
@@ -37,11 +39,21 @@ pub struct Prediction {
     pub size: f32,
 }
 
-/// Reusable memory for the intermediate results of a perceptron.
-#[derive(Default)]
+/// Reusable memory for intermediate results.
 pub struct SurfMlpBuffers {
+    feature_map: SurfMlpFeatureMap,
     input: Vec<f32>,
     output: Vec<f32>,
+}
+
+impl SurfMlpBuffers {
+    pub fn new() -> Self {
+        SurfMlpBuffers {
+            feature_map: SurfMlpFeatureMap::new(),
+            input: Vec::new(),
+            output: Vec::new(),
+        }
+    }
 }
 
 impl SurfMlpClassifier {
@@ -63,6 +75,7 @@ impl SurfMlpClassifier {
         assert_eq!(dim, Self::OUTPUT_DIM);
 
         SurfMlpClassifier {
+            rows: Rows::of(&features),
             features,
             thresh,
             hidden_layers,
@@ -73,10 +86,15 @@ impl SurfMlpClassifier {
     /// Classify a window. Returns `None` if it is not a face.
     pub fn classify(
         &self,
-        feature_map: &SurfMlpFeatureMap,
+        window: &[[u8; 40]; 40],
         buffers: &mut SurfMlpBuffers,
     ) -> Option<Prediction> {
-        let SurfMlpBuffers { input, output } = buffers;
+        let SurfMlpBuffers {
+            feature_map,
+            input,
+            output,
+        } = buffers;
+        feature_map.compute(window, self.rows);
         input.clear();
         for feature in &self.features {
             input.extend_from_slice(&feature_map.feature_vector(feature));

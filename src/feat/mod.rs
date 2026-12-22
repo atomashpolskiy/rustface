@@ -20,4 +20,4 @@ mod lab_boosted_featmap;
 mod surf_mlp_featmap;
 
 pub use self::lab_boosted_featmap::LabBoostedFeatureMap;
-pub use self::surf_mlp_featmap::{SurfFeature, SurfMlpFeatureMap};
+pub use self::surf_mlp_featmap::{Rows, SurfFeature, SurfMlpFeatureMap};

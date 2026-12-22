@@ -21,7 +21,7 @@ use std::iter;
 use crate::Detector;
 use crate::classifier::{LabBoostedClassifier, SurfMlpBuffers, SurfMlpClassifier};
 use crate::common::{FaceInfo, ImageData, Rectangle, Resizer, View};
-use crate::feat::{LabBoostedFeatureMap, SurfMlpFeatureMap};
+use crate::feat::LabBoostedFeatureMap;
 use crate::model::Model;
 
 const FUST_MIN_WINDOW_SIZE: u32 = 20;
@@ -253,7 +253,6 @@ struct WindowClassifier {
     resizer: Resizer,
     padded: Vec<u8>,
     window: [[u8; WINDOW_SIZE]; WINDOW_SIZE],
-    feature_map: SurfMlpFeatureMap,
     buffers: SurfMlpBuffers,
 }
 
@@ -263,8 +262,7 @@ impl WindowClassifier {
             resizer: Resizer::default(),
             padded: Vec::new(),
             window: [[0; WINDOW_SIZE]; WINDOW_SIZE],
-            feature_map: SurfMlpFeatureMap::new(),
-            buffers: SurfMlpBuffers::default(),
+            buffers: SurfMlpBuffers::new(),
         }
     }
 
@@ -277,8 +275,7 @@ impl WindowClassifier {
         image: &ImageData<'_>,
     ) -> Option<FaceInfo> {
         self.extract_window(image, face.bbox())?;
-        self.feature_map.compute(&self.window);
-        let prediction = classifier.classify(&self.feature_map, &mut self.buffers)?;
+        let prediction = classifier.classify(&self.window, &mut self.buffers)?;
 
         let bbox = face.bbox();
         let (x, y) = (bbox.x().max(0) as f32, bbox.y().max(0) as f32);
