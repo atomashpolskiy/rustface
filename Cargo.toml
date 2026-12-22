@@ -1,7 +1,7 @@
 [package]
 name = "rustface"
 description = "Face detection library, based on the C++ SeetaFace engine."
-version = "0.1.7"
+version = "0.2.0"
 repository = "https://github.com/atomashpolskiy/rustface"
 readme = "README.md"
 keywords = ["face", "detection"]
@@ -22,7 +22,6 @@ rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-imageproc = { version = "0.27", default-features = false }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [lib]

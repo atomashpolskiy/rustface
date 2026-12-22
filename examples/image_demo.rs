@@ -16,106 +16,78 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-use std::env::Args;
-use std::time::{Duration, Instant};
+use std::error::Error;
+use std::process::ExitCode;
+use std::time::Instant;
 
-use image::{DynamicImage, GrayImage, Rgb};
-use imageproc::drawing::draw_hollow_rect_mut;
-use imageproc::rect::Rect;
+use image::{GrayImage, Rgb, RgbImage};
+use rustface::{FaceInfo, ImageData, Rectangle};
 
-use rustface::{Detector, FaceInfo, ImageData};
+const DEFAULT_OUTPUT_PATH: &str = "faces.png";
 
-const OUTPUT_FILE: &str = "test.png";
-
-fn main() {
-    let options = match Options::parse(std::env::args()) {
-        Ok(options) => options,
-        Err(message) => {
-            println!("Failed to parse program arguments: {}", message);
-            std::process::exit(1)
-        }
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        [model_path, image_path] => run(model_path, image_path, DEFAULT_OUTPUT_PATH),
+        [model_path, image_path, output_path] => run(model_path, image_path, output_path),
+        _ => Err("Usage: image_demo <model-path> <image-path> [output-path]".into()),
     };
-
-    let mut detector = match rustface::create_detector(options.model_path()) {
-        Ok(detector) => detector,
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            println!("Failed to create detector: {}", error);
-            std::process::exit(1)
+            eprintln!("{error}");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
 
-    detector.set_min_face_size(20);
+fn run(model_path: &str, image_path: &str, output_path: &str) -> Result<(), Box<dyn Error>> {
+    let image = image::open(image_path).map_err(|e| format!("Failed to read image: {e}"))?;
+    let faces = detect_faces(model_path, &image.to_luma8())?;
+
+    let mut rgb = image.to_rgb8();
+    for face in faces {
+        draw_rectangle(&mut rgb, face.bbox());
+    }
+    rgb.save(output_path)
+        .map_err(|e| format!("Failed to save result: {e}"))?;
+    println!("Saved result to {output_path}");
+    Ok(())
+}
+
+fn detect_faces(model_path: &str, gray: &GrayImage) -> Result<Vec<FaceInfo>, Box<dyn Error>> {
+    let mut detector = rustface::create_detector(model_path)
+        .map_err(|e| format!("Failed to create detector: {e}"))?;
     detector.set_score_thresh(2.0);
     detector.set_pyramid_scale_factor(0.8);
     detector.set_slide_window_step(4, 4);
 
-    let image: DynamicImage = match image::open(options.image_path()) {
-        Ok(image) => image,
-        Err(message) => {
-            println!("Failed to read image: {}", message);
-            std::process::exit(1)
-        }
-    };
-
-    let mut rgb = image.to_rgb8();
-    let faces = detect_faces(&mut *detector, &image.to_luma8());
-
-    for face in faces {
-        let bbox = face.bbox();
-        let rect = Rect::at(bbox.x(), bbox.y()).of_size(bbox.width(), bbox.height());
-
-        draw_hollow_rect_mut(&mut rgb, rect, Rgb([255, 0, 0]));
-    }
-
-    match rgb.save(OUTPUT_FILE) {
-        Ok(_) => println!("Saved result to {}", OUTPUT_FILE),
-        Err(message) => println!("Failed to save result to a file. Reason: {}", message),
-    }
-}
-
-fn detect_faces(detector: &mut dyn Detector, gray: &GrayImage) -> Vec<FaceInfo> {
-    let (width, height) = gray.dimensions();
-    let image = ImageData::new(gray, width, height);
-    let now = Instant::now();
+    let image = ImageData::new(gray, gray.width(), gray.height());
+    let start = Instant::now();
     let faces = detector.detect(&image);
     println!(
         "Found {} faces in {} ms",
         faces.len(),
-        get_millis(now.elapsed())
+        start.elapsed().as_millis()
     );
-    faces
+    Ok(faces)
 }
 
-fn get_millis(duration: Duration) -> u64 {
-    duration.as_secs() * 1000u64 + u64::from(duration.subsec_millis())
-}
-
-struct Options {
-    image_path: String,
-    model_path: String,
-}
-
-impl Options {
-    fn parse(args: Args) -> Result<Self, String> {
-        let args: Vec<String> = args.into_iter().collect();
-        if args.len() != 3 {
-            return Err(format!("Usage: {} <model-path> <image-path>", args[0]));
+/// Draw the outline of a rectangle, which may be partially outside of the image.
+fn draw_rectangle(image: &mut RgbImage, rect: &Rectangle) {
+    let (left, top) = (rect.x(), rect.y());
+    let (right, bottom) = (
+        left + rect.width() as i32 - 1,
+        top + rect.height() as i32 - 1,
+    );
+    let horizontal = (left..=right).flat_map(|x| [(x, top), (x, bottom)]);
+    let vertical = (top..=bottom).flat_map(|y| [(left, y), (right, y)]);
+    for (x, y) in horizontal.chain(vertical) {
+        if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y))
+            && let Some(pixel) = image.get_pixel_mut_checked(x, y)
+        {
+            *pixel = Rgb([255, 0, 0]);
         }
-
-        let model_path = args[1].clone();
-        let image_path = args[2].clone();
-
-        Ok(Options {
-            image_path,
-            model_path,
-        })
-    }
-
-    fn image_path(&self) -> &str {
-        &self.image_path[..]
-    }
-
-    fn model_path(&self) -> &str {
-        &self.model_path[..]
     }
 }
