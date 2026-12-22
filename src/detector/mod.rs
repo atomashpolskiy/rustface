@@ -35,6 +35,7 @@ pub struct FuStDetector {
     window_classifier: WindowClassifier,
     slide_wnd_step_x: u32,
     slide_wnd_step_y: u32,
+    min_face_size: u32,
     max_face_size: u32,
     cls_thresh: f64,
     image_pyramid_scale_factor: f32,
@@ -48,6 +49,7 @@ impl FuStDetector {
             window_classifier: WindowClassifier::new(),
             slide_wnd_step_x: 4,
             slide_wnd_step_y: 4,
+            min_face_size: FUST_MIN_WINDOW_SIZE,
             max_face_size: 0,
             cls_thresh: 3.85,
             image_pyramid_scale_factor: 0.8,
@@ -66,8 +68,16 @@ impl Detector for FuStDetector {
             max_face_size = max_face_size.min(self.max_face_size);
         }
         let min_scale = WINDOW_SIZE as f32 / max_face_size as f32;
+        // The original implementation enlarges the image to find faces that are smaller than the window,
+        // at a cost that is proportional to the increase in the number of pixels.
+        let max_scale = (WINDOW_SIZE as f32 / self.min_face_size as f32).min(1.0);
+        let scales: Vec<f32> = iter::successors(Some(max_scale), |scale| {
+            Some(scale * self.image_pyramid_scale_factor)
+        })
+        .take_while(|&scale| scale >= min_scale)
+        .collect();
 
-        let mut faces = self.detect_impl(image, min_scale);
+        let mut faces = self.detect_impl(image, &scales);
         faces.retain(|face| face.score() >= self.cls_thresh);
         faces
     }
@@ -93,6 +103,7 @@ impl Detector for FuStDetector {
         if min_face_size < FUST_MIN_WINDOW_SIZE {
             panic!("Illegal min face size: {}", min_face_size);
         }
+        self.min_face_size = min_face_size;
     }
 
     #[inline]
@@ -121,10 +132,10 @@ fn is_legal_image(image: &ImageData<'_>) -> bool {
 }
 
 impl FuStDetector {
-    fn detect_impl(&mut self, image: &ImageData<'_>, min_scale: f32) -> Vec<FaceInfo> {
+    fn detect_impl(&mut self, image: &ImageData<'_>, scales: &[f32]) -> Vec<FaceInfo> {
         let model = self.model.clone();
         let funnel = model.funnel();
-        let mut candidates = self.scan_image(&funnel.first, image, min_scale);
+        let mut candidates = self.scan_image(&funnel.first, image, scales);
 
         for (i, hierarchy) in funnel.rest.iter().enumerate() {
             let is_last_hierarchy = i == funnel.rest.len() - 1;
@@ -160,15 +171,11 @@ impl FuStDetector {
         &mut self,
         classifiers: &[LabBoostedClassifier],
         image: &ImageData<'_>,
-        min_scale: f32,
+        scales: &[f32],
     ) -> Vec<Vec<FaceInfo>> {
         let mut candidates = vec![Vec::new(); classifiers.len()];
         let step = (self.slide_wnd_step_x, self.slide_wnd_step_y);
-        for scale in iter::successors(Some(1.0), |scale| {
-            Some(scale * self.image_pyramid_scale_factor)
-        })
-        .take_while(|&scale| scale >= min_scale)
-        {
+        for &scale in scales {
             self.lab_scanner
                 .scan(classifiers, image, scale, step, &mut candidates);
         }

@@ -60,7 +60,7 @@ pub trait Detector {
 
     /// Set the size of the sliding window.
     ///
-    /// The minimum size is constrained as no smaller than 20.
+    /// This has no effect, as the size of the window is determined by the model.
     ///
     /// # Panics
     ///
@@ -79,7 +79,8 @@ pub trait Detector {
 
     /// Set the minimum size of faces to detect.
     ///
-    /// The minimum size is constrained as no smaller than 20.
+    /// Not looking for small faces makes detection much faster. As a face can not be much smaller than the
+    /// sliding window, which is 40 pixels wide, sizes from 20 to 40 have no effect.
     ///
     /// # Panics
     ///
@@ -89,7 +90,7 @@ pub trait Detector {
     /// Set the maximum size of faces to detect.
     ///
     /// The maximum face size actually used is computed as the minimum among:
-    /// user specified size, image width, image height.
+    /// user specified size, image width, image height. A size of 0 means that there is no limit.
     fn set_max_face_size(&mut self, max_face_size: u32);
 
     /// Set the factor between adjacent scales of image pyramid.

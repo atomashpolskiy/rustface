@@ -136,3 +136,49 @@ fn nothing_is_detected_in_a_blank_image() {
     let image = image::GrayImage::from_pixel(200, 150, image::Luma([127]));
     assert!(detect(&mut *detector(), &image).is_empty());
 }
+
+#[test]
+fn small_images_do_not_contain_faces() {
+    let mut detector = detector();
+    for (width, height) in [(1, 1), (1, 100), (39, 200), (200, 39), (40, 40), (41, 43)] {
+        let image =
+            image::GrayImage::from_fn(width, height, |x, y| image::Luma([(x * 31 + y * 17) as u8]));
+        assert!(detect(&mut *detector, &image).is_empty());
+    }
+}
+
+#[test]
+fn min_face_size_is_respected() {
+    let mut detector = detector();
+    let (sts107, apollo11) = (load("sts107.png"), load("apollo11.png"));
+
+    // This is not smaller than the default.
+    detector.set_min_face_size(40);
+    assert_faces(&detect(&mut *detector, &sts107), STS107);
+
+    // The expected values are from the original C++ engine.
+    detector.set_min_face_size(50);
+    assert_faces(
+        &detect(&mut *detector, &apollo11),
+        &[
+            (280, 89, 59, 15.549),
+            (135, 180, 57, 12.973),
+            (437, 188, 57, 14.998),
+        ],
+    );
+
+    detector.set_min_face_size(100);
+    assert!(detect(&mut *detector, &sts107).is_empty());
+}
+
+#[test]
+fn max_face_size_is_respected() {
+    let mut detector = detector();
+    let image = load("apollo11.png");
+    detector.set_max_face_size(20);
+    assert!(detect(&mut *detector, &image).is_empty());
+
+    // No limit.
+    detector.set_max_face_size(0);
+    assert_faces(&detect(&mut *detector, &image), APOLLO11);
+}
