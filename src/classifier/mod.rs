@@ -23,23 +23,6 @@ pub use self::lab_boosted_classifier::LabBoostedClassifier;
 pub use self::surf_mlp_classifier::SurfMlpBuffers;
 pub use self::surf_mlp_classifier::SurfMlpClassifier;
 
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
-pub enum ClassifierKind {
-    LabBoosted,
-    SurfMlp,
-}
-
-impl ClassifierKind {
-    #[inline]
-    pub fn from(id: i32) -> Option<Self> {
-        match id {
-            0 => Some(ClassifierKind::LabBoosted),
-            1 => Some(ClassifierKind::SurfMlp),
-            _ => None,
-        }
-    }
-}
-
 pub struct Score {
     positive: bool,
     score: f32,
@@ -55,10 +38,4 @@ impl Score {
     pub fn score(&self) -> f32 {
         self.score
     }
-}
-
-#[derive(Clone)]
-pub enum Classifier {
-    SurfMlp(SurfMlpClassifier),
-    LabBoosted(LabBoostedClassifier),
 }

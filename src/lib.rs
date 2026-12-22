@@ -30,9 +30,10 @@ pub use crate::model::{Model, load_model, read_model};
 
 use crate::detector::FuStDetector;
 use std::io;
+use std::path::Path;
 
 /// Create a face detector, based on a file with model description.
-pub fn create_detector(path_to_model: &str) -> Result<Box<dyn Detector>, io::Error> {
+pub fn create_detector(path_to_model: impl AsRef<Path>) -> Result<Box<dyn Detector>, io::Error> {
     let model = load_model(path_to_model)?;
     Ok(create_detector_with_model(model))
 }

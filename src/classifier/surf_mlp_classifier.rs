@@ -72,14 +72,16 @@ impl SurfMlpBuffers {
     }
 }
 
-#[derive(Clone)]
 pub struct SurfMlpClassifier {
-    feature_ids: Vec<i32>,
+    feature_ids: Vec<usize>,
     thresh: f32,
     layers: Vec<Layer>,
 }
 
 impl SurfMlpClassifier {
+    /// The score, followed by the horizontal offset, vertical offset and scale of the face relative to its window.
+    pub const OUTPUT_DIM: usize = 4;
+
     #[inline]
     pub fn new() -> Self {
         SurfMlpClassifier {
@@ -90,7 +92,7 @@ impl SurfMlpClassifier {
     }
 
     #[inline]
-    pub fn add_feature_id(&mut self, feature_id: i32) {
+    pub fn add_feature_id(&mut self, feature_id: usize) {
         self.feature_ids.push(feature_id);
     }
 
@@ -162,7 +164,6 @@ impl SurfMlpClassifier {
     }
 }
 
-#[derive(Clone)]
 struct Layer {
     input_dim: usize,
     output_dim: usize,
@@ -201,7 +202,7 @@ impl Layer {
 impl SurfMlpClassifier {
     pub fn classify(
         &self,
-        output: Option<&mut Vec<f32>>,
+        output: &mut Vec<f32>,
         bufs: &mut SurfMlpBuffers,
         feature_map: &mut SurfMlpFeatureMap,
         roi: Rectangle,
@@ -217,9 +218,8 @@ impl SurfMlpClassifier {
             let mut dest = bufs.input.as_mut_ptr();
             unsafe {
                 for &feature_id in &self.feature_ids[..] {
-                    feature_map.get_feature_vector((feature_id - 1) as usize, dest, roi);
-                    let offset = feature_map.get_feature_vector_dim(feature_id as usize);
-                    dest = dest.add(offset);
+                    feature_map.get_feature_vector(feature_id, dest, roi);
+                    dest = dest.add(SurfMlpFeatureMap::FEATURE_DIM);
                 }
             }
         }
@@ -232,10 +232,8 @@ impl SurfMlpClassifier {
             score,
         };
 
-        if let Some(output) = output {
-            output.clear();
-            output.extend_from_slice(&bufs.output);
-        }
+        output.clear();
+        output.extend_from_slice(&bufs.output);
 
         score
     }

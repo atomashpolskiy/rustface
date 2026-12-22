@@ -20,19 +20,23 @@ use super::Score;
 use crate::Rectangle;
 use crate::feat::LabBoostedFeatureMap;
 
-#[derive(Clone)]
 pub struct LabBoostedClassifier {
     features: Vec<(i32, i32)>,
     base_classifiers: Vec<BaseClassifier>,
 }
 
-#[derive(Clone)]
 struct BaseClassifier {
     weights: Vec<f32>,
     thresh: f32,
 }
 
 impl LabBoostedClassifier {
+    /// The score is compared to a threshold after every group of this many features.
+    pub const GROUP_SIZE: usize = 10;
+
+    /// Features cover 9x9 pixels, and have to fit in a window.
+    pub const MAX_FEATURE_OFFSET: i32 = 40 - 9;
+
     #[inline]
     pub fn new() -> Self {
         LabBoostedClassifier {
@@ -53,7 +57,6 @@ impl LabBoostedClassifier {
     }
 }
 
-const K_FEAT_GROUP_SIZE: usize = 10;
 const K_STDDEV_THRESH: f64 = 10.0;
 
 impl LabBoostedClassifier {
@@ -63,7 +66,7 @@ impl LabBoostedClassifier {
 
         let mut i = 0;
         while positive && i < self.base_classifiers.len() {
-            for _ in 0..K_FEAT_GROUP_SIZE {
+            for _ in 0..Self::GROUP_SIZE {
                 let (offset_x, offset_y) = self.features[i];
                 let feature_val = feature_map.get_feature_val(offset_x, offset_y, roi);
                 score += self.base_classifiers[i].weights[feature_val as usize];

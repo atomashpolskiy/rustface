@@ -55,6 +55,12 @@ impl FeatureMap for SurfMlpFeatureMap {
 }
 
 impl SurfMlpFeatureMap {
+    /// The number of different features.
+    pub const NUM_FEATURES: usize = 56;
+
+    /// The dimension of each feature: 2x2 cells times 8 channels.
+    pub const FEATURE_DIM: usize = 32;
+
     pub fn new() -> Self {
         let feature_pool = SurfMlpFeatureMap::create_feature_pool();
         let feature_pool_size = feature_pool.size();
@@ -486,11 +492,6 @@ impl SurfMlpFeatureMap {
             }
         }
     }
-
-    #[inline]
-    pub fn get_feature_vector_dim(&self, feature_id: usize) -> usize {
-        self.feature_pool.get_feature_vector_dim(feature_id)
-    }
 }
 
 struct FeaturePool {
@@ -647,4 +648,21 @@ struct Feature {
     patch: Rectangle,
     num_cell_per_row: u32,
     num_cell_per_col: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_have_the_expected_number_and_dimension() {
+        let pool = SurfMlpFeatureMap::create_feature_pool();
+        assert_eq!(pool.size(), SurfMlpFeatureMap::NUM_FEATURES);
+        for id in 0..pool.size() {
+            assert_eq!(
+                pool.get_feature_vector_dim(id),
+                SurfMlpFeatureMap::FEATURE_DIM
+            );
+        }
+    }
 }

@@ -17,214 +17,328 @@
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
 use std::fs::File;
-use std::io;
-use std::io::BufReader;
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::Arc;
 
-use crate::classifier::{Classifier, ClassifierKind, LabBoostedClassifier, SurfMlpClassifier};
-use byteorder::{LittleEndian, ReadBytesExt};
+use crate::classifier::{LabBoostedClassifier, SurfMlpClassifier};
+use crate::feat::SurfMlpFeatureMap;
 
+/// A trained face detection model.
+///
+/// Models are immutable and cheap to clone: all clones share the same data. To detect faces from multiple threads,
+/// load the model once and create a detector for each thread from a clone.
 #[derive(Clone)]
-pub struct Model {
-    classifiers: Vec<Classifier>,
-    wnd_src_id: Vec<Vec<i32>>,
-    hierarchy_sizes: Vec<i32>,
-    num_stages: Vec<i32>,
+pub struct Model(Arc<Funnel>);
+
+/// The funnel-structured cascade: a number of fast classifiers that are applied to every window in an image,
+/// followed by hierarchies of ever slower and more accurate ones, that are applied to the windows that are left.
+pub(crate) struct Funnel {
+    /// Classifiers of the first hierarchy, each of which selects its own candidates.
+    pub first: Vec<LabBoostedClassifier>,
+    /// The hierarchies after the first one.
+    pub rest: Vec<Vec<Cascade>>,
+}
+
+pub(crate) struct Cascade {
+    /// Which members of the previous hierarchy to take the candidates from. Never empty.
+    pub sources: Vec<usize>,
+    pub stages: Vec<SurfMlpClassifier>,
 }
 
 impl Model {
     #[inline]
-    pub fn get_classifiers(&self) -> &[Classifier] {
-        &self.classifiers
-    }
-
-    #[inline]
-    pub fn get_wnd_src(&self, id: usize) -> &Vec<i32> {
-        &self.wnd_src_id[id]
-    }
-
-    #[inline]
-    pub fn get_hierarchy_count(&self) -> usize {
-        self.hierarchy_sizes.len()
-    }
-
-    #[inline]
-    pub fn get_num_stage(&self, id: usize) -> i32 {
-        self.num_stages[id]
-    }
-
-    #[inline]
-    pub fn get_hierarchy_size(&self, hierarchy_index: usize) -> i32 {
-        self.hierarchy_sizes[hierarchy_index]
+    pub(crate) fn funnel(&self) -> &Funnel {
+        &self.0
     }
 }
 
 /// Load model from a file.
-#[inline]
-pub fn load_model(path: &str) -> Result<Model, io::Error> {
-    read_model(BufReader::new(File::open(path)?))
+///
+/// # Errors
+///
+/// Fails if the file can not be read, or if it does not contain a valid model.
+pub fn load_model(path: impl AsRef<Path>) -> Result<Model, io::Error> {
+    read_model(io::BufReader::new(File::open(path)?))
 }
 
-/// Load model from any stream or buffer
-#[inline]
-pub fn read_model<R: io::Read>(buf: R) -> Result<Model, io::Error> {
-    ModelReader::new(buf).read()
+/// Load model from any stream or buffer.
+///
+/// # Errors
+///
+/// Fails if reading fails, or if the data is not a valid model.
+pub fn read_model<R: Read>(reader: R) -> Result<Model, io::Error> {
+    ModelReader { reader }.read()
 }
 
-struct ModelReader<R: io::Read> {
+const LAB_BOOSTED: i32 = 0;
+const SURF_MLP: i32 = 1;
+
+/// Upper bound for all counts and dimensions in a model, which leaves plenty of room for
+/// larger models but does not let a product of two of them overflow.
+const MAX_COUNT: i32 = 1 << 15;
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+struct ModelReader<R> {
     reader: R,
 }
 
-impl<R: io::Read> ModelReader<R> {
-    #[inline]
-    fn new(reader: R) -> Self {
-        ModelReader { reader }
-    }
+impl<R: Read> ModelReader<R> {
+    fn read(mut self) -> io::Result<Model> {
+        let num_hierarchies = self.read_count("hierarchies")?;
 
-    pub fn read(mut self) -> Result<Model, io::Error> {
-        let num_hierarchy = self.read_i32()? as usize;
-        let mut classifiers = Vec::new();
-        let mut hierarchy_sizes = Vec::with_capacity(num_hierarchy);
-        let mut num_stages = Vec::new();
-        let mut wnd_src_id = Vec::new();
-
-        for _ in 0..num_hierarchy {
-            let hierarchy_size = self.read_i32()?;
-            hierarchy_sizes.push(hierarchy_size);
-
-            for _ in 0..hierarchy_size {
-                let num_stage = self.read_i32()?;
-                num_stages.push(num_stage);
-
-                for _ in 0..num_stage {
-                    let classifier_kind_id = self.read_i32()?;
-                    let classifier_kind = ClassifierKind::from(classifier_kind_id);
-
-                    match classifier_kind {
-                        Some(ref classifier_kind) => {
-                            classifiers.push(self.create_classifier(classifier_kind)?);
-                        }
-                        None => panic!("Unexpected classifier kind id: {}", classifier_kind_id),
-                    };
+        let first_size = self.read_count("classifiers")?;
+        let mut first = Vec::new();
+        for _ in 0..first_size {
+            let num_stages = self.read_count("stages")?;
+            if num_stages != 1 {
+                return Err(invalid(
+                    "classifiers in the first hierarchy must have one stage",
+                ));
+            }
+            match self.read_i32()? {
+                LAB_BOOSTED => first.push(self.read_lab_boosted()?),
+                kind => {
+                    return Err(invalid(format!(
+                        "unexpected classifier {kind} in the first hierarchy"
+                    )));
                 }
-
-                let num_wnd_src = self.read_i32()?;
-                let mut num_wnd_vec;
-                if num_wnd_src > 0 {
-                    num_wnd_vec = Vec::with_capacity(num_wnd_src as usize);
-                    for _ in 0..num_wnd_src {
-                        num_wnd_vec.push(self.read_i32()?);
-                    }
-                } else {
-                    num_wnd_vec = Vec::new();
-                }
-                wnd_src_id.push(num_wnd_vec);
+            }
+            // The first hierarchy looks at all windows, so it has no sources.
+            for _ in 0..self.read_i32()? {
+                self.read_i32()?;
             }
         }
 
-        Ok(Model {
-            classifiers,
-            wnd_src_id,
-            hierarchy_sizes,
-            num_stages,
-        })
+        let mut rest = Vec::new();
+        let mut previous_size = first_size;
+        for _ in 1..num_hierarchies {
+            let size = self.read_count("classifiers")?;
+            let mut hierarchy = Vec::new();
+            for _ in 0..size {
+                hierarchy.push(self.read_cascade(previous_size)?);
+            }
+            rest.push(hierarchy);
+            previous_size = size;
+        }
+
+        Ok(Model(Arc::new(Funnel { first, rest })))
     }
 
-    fn create_classifier(
-        &mut self,
-        classifier_kind: &ClassifierKind,
-    ) -> Result<Classifier, io::Error> {
-        match *classifier_kind {
-            ClassifierKind::LabBoosted => {
-                let mut classifier = LabBoostedClassifier::new();
-                self.read_lab_boosted_model(&mut classifier)?;
-                Ok(Classifier::LabBoosted(classifier))
-            }
-            ClassifierKind::SurfMlp => {
-                let mut classifier = SurfMlpClassifier::new();
-                self.read_surf_mlp_model(&mut classifier)?;
-                Ok(Classifier::SurfMlp(classifier))
+    fn read_cascade(&mut self, num_sources: usize) -> io::Result<Cascade> {
+        let num_stages = self.read_count("stages")?;
+        let mut stages = Vec::new();
+        for _ in 0..num_stages {
+            match self.read_i32()? {
+                SURF_MLP => stages.push(self.read_surf_mlp()?),
+                kind => {
+                    return Err(invalid(format!(
+                        "unexpected classifier {kind} after the first hierarchy"
+                    )));
+                }
             }
         }
+
+        let mut sources = Vec::new();
+        for _ in 0..self.read_count("window sources")? {
+            match usize::try_from(self.read_i32()?) {
+                Ok(source) if source < num_sources => sources.push(source),
+                _ => return Err(invalid("window source out of range")),
+            }
+        }
+        Ok(Cascade { sources, stages })
     }
 
-    fn read_lab_boosted_model(
-        &mut self,
-        classifier: &mut LabBoostedClassifier,
-    ) -> Result<(), io::Error> {
-        let num_base_classifier = self.read_i32()?;
-        let num_bin = self.read_i32()?;
+    fn read_lab_boosted(&mut self) -> io::Result<LabBoostedClassifier> {
+        let num_features = self.read_count("LAB features")?;
+        let num_bins = self.read_i32()?;
+        if !num_features.is_multiple_of(LabBoostedClassifier::GROUP_SIZE) {
+            return Err(invalid(format!(
+                "unsupported number of LAB features: {num_features}"
+            )));
+        }
+        // The value of a feature is a byte.
+        if num_bins != 255 {
+            return Err(invalid(format!(
+                "unsupported number of LAB bins: {num_bins}"
+            )));
+        }
 
-        for _ in 0..num_base_classifier {
-            let x = self.read_i32()?;
-            let y = self.read_i32()?;
+        let mut classifier = LabBoostedClassifier::new();
+        let positions = 0..=LabBoostedClassifier::MAX_FEATURE_OFFSET;
+        for _ in 0..num_features {
+            let (x, y) = (self.read_i32()?, self.read_i32()?);
+            if !positions.contains(&x) || !positions.contains(&y) {
+                return Err(invalid(format!(
+                    "LAB feature at ({x}, {y}) is outside of the window"
+                )));
+            }
             classifier.add_feature(x, y);
         }
-
-        let mut thresh: Vec<f32> = Vec::with_capacity(num_base_classifier as usize);
-        for _ in 0..num_base_classifier {
-            thresh.push(self.read_f32()?);
+        let thresholds = self.read_f32s(num_features)?;
+        for thresh in thresholds {
+            classifier.add_base_classifier(self.read_f32s(256)?, thresh);
         }
-
-        for i in 0..num_base_classifier {
-            let mut weights: Vec<f32> = Vec::with_capacity(num_bin as usize + 1);
-            for _ in 0..weights.capacity() {
-                weights.push(self.read_f32()?);
-            }
-            classifier.add_base_classifier(weights, thresh[i as usize]);
-        }
-
-        Ok(())
+        Ok(classifier)
     }
 
-    fn read_surf_mlp_model(&mut self, classifier: &mut SurfMlpClassifier) -> Result<(), io::Error> {
-        let num_layer = self.read_i32()?;
-        let num_feat = self.read_i32()?;
-
-        for _ in 0..num_feat {
-            classifier.add_feature_id(self.read_i32()?);
+    fn read_surf_mlp(&mut self) -> io::Result<SurfMlpClassifier> {
+        let num_dims = self.read_count("layers")?;
+        if num_dims < 2 {
+            return Err(invalid("a perceptron needs an output layer"));
         }
+        let num_features = self.read_count("SURF features")?;
 
+        let mut classifier = SurfMlpClassifier::new();
+        for _ in 0..num_features {
+            // Identifiers start at 1.
+            match usize::try_from(self.read_i32()?) {
+                Ok(id @ 1..=SurfMlpFeatureMap::NUM_FEATURES) => classifier.add_feature_id(id - 1),
+                _ => return Err(invalid("SURF feature out of range")),
+            }
+        }
         classifier.set_threshold(self.read_f32()?);
 
-        let mut input_dim = self.read_i32()?;
-        for i in 1..num_layer {
-            let output_dim = self.read_i32()?;
-
-            let weights_count = input_dim * output_dim;
-            let mut weights: Vec<f32> = Vec::with_capacity(weights_count as usize);
-            for _ in 0..weights_count {
-                weights.push(self.read_f32()?);
-            }
-
-            let mut biases: Vec<f32> = Vec::with_capacity(output_dim as usize);
-            for _ in 0..output_dim {
-                biases.push(self.read_f32()?);
-            }
-
-            if i == num_layer - 1 {
-                classifier.add_output_layer(
-                    input_dim as usize,
-                    output_dim as usize,
-                    weights,
-                    biases,
-                );
+        let mut input_dim = self.read_count("inputs")?;
+        if input_dim != num_features * SurfMlpFeatureMap::FEATURE_DIM {
+            return Err(invalid(
+                "size of the input layer does not match the features",
+            ));
+        }
+        for i in 1..num_dims {
+            let output_dim = self.read_count("outputs")?;
+            let weights = self.read_f32s(input_dim * output_dim)?;
+            let biases = self.read_f32s(output_dim)?;
+            if i == num_dims - 1 {
+                if output_dim != SurfMlpClassifier::OUTPUT_DIM {
+                    return Err(invalid(format!(
+                        "unexpected size of the output layer: {output_dim}"
+                    )));
+                }
+                classifier.add_output_layer(input_dim, output_dim, weights, biases);
             } else {
-                classifier.add_layer(input_dim as usize, output_dim as usize, weights, biases);
+                classifier.add_layer(input_dim, output_dim, weights, biases);
             }
-
             input_dim = output_dim;
         }
-
-        Ok(())
+        Ok(classifier)
     }
 
-    #[inline]
-    fn read_i32(&mut self) -> Result<i32, io::Error> {
-        self.reader.read_i32::<LittleEndian>()
+    /// Read a number of things, of which there has to be at least one.
+    fn read_count(&mut self, what: &str) -> io::Result<usize> {
+        match self.read_i32()? {
+            count @ 1..=MAX_COUNT => Ok(count as usize),
+            count => Err(invalid(format!("invalid number of {what}: {count}"))),
+        }
     }
 
-    #[inline]
-    fn read_f32(&mut self) -> Result<f32, io::Error> {
-        self.reader.read_f32::<LittleEndian>()
+    fn read_i32(&mut self) -> io::Result<i32> {
+        let mut bytes = [0; 4];
+        self.reader.read_exact(&mut bytes)?;
+        Ok(i32::from_le_bytes(bytes))
+    }
+
+    fn read_f32(&mut self) -> io::Result<f32> {
+        let mut bytes = [0; 4];
+        self.reader.read_exact(&mut bytes)?;
+        Ok(f32::from_le_bytes(bytes))
+    }
+
+    fn read_f32s(&mut self, count: usize) -> io::Result<Vec<f32>> {
+        // Do not allocate memory upfront for data that may not even be there.
+        let mut bytes = Vec::new();
+        let num_bytes = 4 * count as u64;
+        self.reader
+            .by_ref()
+            .take(num_bytes)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != num_bytes {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(bytes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&bytes| f32::from_le_bytes(bytes))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODEL: &[u8] = include_bytes!("../../model/seeta_fd_frontal_v1.0.bin");
+
+    fn error_of(model: &[u8]) -> io::ErrorKind {
+        read_model(model)
+            .err()
+            .expect("model should be rejected")
+            .kind()
+    }
+
+    fn patched(offset: usize, value: i32) -> Vec<u8> {
+        let mut model = MODEL.to_vec();
+        model[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        model
+    }
+
+    #[test]
+    fn reads_the_bundled_model() {
+        let model = read_model(MODEL).unwrap();
+        assert_eq!(model.funnel().first.len(), 3);
+        let stages: Vec<Vec<_>> = model
+            .funnel()
+            .rest
+            .iter()
+            .map(|h| h.iter().map(|c| c.stages.len()).collect())
+            .collect();
+        assert_eq!(stages, [[2], [1]]);
+        assert_eq!(model.funnel().rest[0][0].sources, [0, 1, 2]);
+        assert_eq!(model.funnel().rest[1][0].sources, [0]);
+    }
+
+    #[test]
+    fn clones_share_their_data() {
+        let model = read_model(MODEL).unwrap();
+        assert!(Arc::ptr_eq(&model.0, &model.clone().0));
+    }
+
+    #[test]
+    fn truncated_models_are_rejected() {
+        for len in [0, 3, 4, 100, 5_000, 500_000, MODEL.len() - 1] {
+            assert_eq!(
+                error_of(&MODEL[..len]),
+                io::ErrorKind::UnexpectedEof,
+                "{len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_models_are_rejected() {
+        // Offsets of: hierarchies, classifiers, stages, kind, features, bins, position of the first feature.
+        for offset in [0, 4, 8, 12, 16, 20, 24] {
+            for value in [-1, i32::MIN, i32::MAX] {
+                assert_eq!(
+                    error_of(&patched(offset, value)),
+                    io::ErrorKind::InvalidData,
+                    "{value} at {offset}"
+                );
+            }
+            // May also run into the end of the file.
+            assert!(
+                read_model(patched(offset, 32).as_slice()).is_err(),
+                "32 at {offset}"
+            );
+        }
+        // The only window source of the last classifier.
+        assert_eq!(
+            error_of(&patched(MODEL.len() - 4, 1)),
+            io::ErrorKind::InvalidData
+        );
     }
 }
