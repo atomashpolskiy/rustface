@@ -112,6 +112,16 @@ fn apollo11() {
     assert_faces(&detect(&mut *detector(), &load("apollo11.png")), APOLLO11);
 }
 
+/// The expected values are from the original C++ engine, as rustface 0.1.7 did not find the face at the edge.
+#[test]
+fn faces_can_be_partially_outside_of_the_image() {
+    let image = image::imageops::crop_imm(&load("apollo11.png"), 290, 95, 250, 200).to_image();
+    assert_faces(
+        &detect(&mut *detector(), &image),
+        &[(145, 88, 65, 21.966), (-7, -7, 59, 2.996)],
+    );
+}
+
 #[test]
 fn a_detector_can_be_reused_for_images_of_different_sizes() {
     let mut detector = detector();

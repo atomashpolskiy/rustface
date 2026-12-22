@@ -278,12 +278,13 @@ impl WindowClassifier {
         let prediction = classifier.classify(&self.window, &mut self.buffers)?;
 
         let bbox = face.bbox();
-        let (x, y) = (bbox.x().max(0) as f32, bbox.y().max(0) as f32);
+        let (x, y) = (bbox.x() as f32, bbox.y() as f32);
         let (w, h) = (bbox.width() as f32, bbox.height() as f32);
         let size = ((prediction.size * 2.0 - 1.0) * w + w + 0.5).floor();
+        // Like the original implementation, this rounds negative coordinates towards zero.
         let bbox = Rectangle::new(
-            ((prediction.x * 2.0 - 1.0) * w + x + (w - size) * 0.5 + 0.5).floor() as i32,
-            ((prediction.y * 2.0 - 1.0) * h + y + (h - size) * 0.5 + 0.5).floor() as i32,
+            ((prediction.x * 2.0 - 1.0) * w + x + (w - size) * 0.5 + 0.5) as i32,
+            ((prediction.y * 2.0 - 1.0) * h + y + (h - size) * 0.5 + 0.5) as i32,
             size as u32,
             size as u32,
         );
