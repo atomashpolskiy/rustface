@@ -16,6 +16,8 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
+#![forbid(unsafe_code)]
+
 mod classifier;
 mod common;
 mod detector;

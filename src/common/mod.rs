@@ -16,11 +16,13 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-mod image_pyramid;
+mod image_data;
+mod resize;
 
-pub use self::image_pyramid::{ImageData, ImagePyramid, resize_image};
+pub use self::image_data::ImageData;
+pub use self::resize::{Resizer, View};
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rectangle {
     x: i32,
     y: i32,
@@ -80,7 +82,7 @@ impl Rectangle {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FaceInfo {
     bbox: Rectangle,
     score: f64,
