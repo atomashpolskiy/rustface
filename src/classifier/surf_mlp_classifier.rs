@@ -16,225 +16,204 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-use super::Score;
-use crate::Rectangle;
-use crate::feat::SurfMlpFeatureMap;
-use crate::math;
-use std::mem;
+use crate::feat::{SurfFeature, SurfMlpFeatureMap};
 
-#[cfg(feature = "rayon")]
-use rayon::prelude::*;
-
-struct TwoWayBuffer {
-    input: Vec<f32>,
-    output: Vec<f32>,
+/// A multilayer perceptron with SURF features as input.
+pub struct SurfMlpClassifier {
+    features: Vec<SurfFeature>,
+    thresh: f32,
+    hidden_layers: Vec<Layer>,
+    output_layer: Layer,
 }
 
-impl TwoWayBuffer {
-    #[inline]
-    fn new() -> Self {
-        TwoWayBuffer {
-            input: Vec::new(),
-            output: Vec::new(),
-        }
-    }
-
-    #[inline]
-    fn get_buffers(&mut self) -> (&mut Vec<f32>, &mut Vec<f32>) {
-        (&mut self.input, &mut self.output)
-    }
-
-    #[inline]
-    fn get_input(&mut self) -> &mut Vec<f32> {
-        &mut self.input
-    }
-
-    #[inline]
-    fn swap(&mut self) {
-        mem::swap(&mut self.input, &mut self.output);
-    }
+/// The outcome of a classifier for a window that may be a face.
+/// The position and size of the face are encoded as numbers from 0 to 1, where 0.5 means no difference.
+pub struct Prediction {
+    pub score: f32,
+    /// Offset of the face from its window.
+    pub x: f32,
+    pub y: f32,
+    /// Difference in size between the face and its window.
+    pub size: f32,
 }
 
+/// Reusable memory for the intermediate results of a perceptron.
+#[derive(Default)]
 pub struct SurfMlpBuffers {
     input: Vec<f32>,
     output: Vec<f32>,
-    layers: TwoWayBuffer,
-}
-
-impl SurfMlpBuffers {
-    #[inline]
-    pub fn new() -> Self {
-        SurfMlpBuffers {
-            input: Vec::new(),
-            output: Vec::new(),
-            layers: TwoWayBuffer::new(),
-        }
-    }
-}
-
-pub struct SurfMlpClassifier {
-    feature_ids: Vec<usize>,
-    thresh: f32,
-    layers: Vec<Layer>,
 }
 
 impl SurfMlpClassifier {
-    /// The score, followed by the horizontal offset, vertical offset and scale of the face relative to its window.
+    /// The number of outputs, which correspond to the fields of `Prediction`.
     pub const OUTPUT_DIM: usize = 4;
 
-    #[inline]
-    pub fn new() -> Self {
+    /// Create a classifier. The dimensions of the layers have to be compatible.
+    pub fn new(
+        features: Vec<SurfFeature>,
+        thresh: f32,
+        hidden_layers: Vec<Layer>,
+        output_layer: Layer,
+    ) -> Self {
+        let mut dim = features.len() * SurfFeature::DIM;
+        for layer in hidden_layers.iter().chain([&output_layer]) {
+            assert_eq!(layer.input_dim(), dim);
+            dim = layer.biases.len();
+        }
+        assert_eq!(dim, Self::OUTPUT_DIM);
+
         SurfMlpClassifier {
-            feature_ids: Vec::new(),
-            thresh: 0.0,
-            layers: Vec::new(),
+            features,
+            thresh,
+            hidden_layers,
+            output_layer,
         }
     }
 
-    #[inline]
-    pub fn add_feature_id(&mut self, feature_id: usize) {
-        self.feature_ids.push(feature_id);
-    }
+    /// Classify a window. Returns `None` if it is not a face.
+    pub fn classify(
+        &self,
+        feature_map: &SurfMlpFeatureMap,
+        buffers: &mut SurfMlpBuffers,
+    ) -> Option<Prediction> {
+        let SurfMlpBuffers { input, output } = buffers;
+        input.clear();
+        for feature in &self.features {
+            input.extend_from_slice(&feature_map.feature_vector(feature));
+        }
 
-    #[inline]
-    pub fn set_threshold(&mut self, thresh: f32) {
-        self.thresh = thresh;
-    }
-
-    pub fn add_layer(
-        &mut self,
-        input_dim: usize,
-        output_dim: usize,
-        weights: Vec<f32>,
-        biases: Vec<f32>,
-    ) {
-        self.layers.push(Layer {
-            input_dim,
-            output_dim,
-            weights,
-            biases,
-            act_func: Self::relu,
-        })
-    }
-
-    pub fn add_output_layer(
-        &mut self,
-        input_dim: usize,
-        output_dim: usize,
-        weights: Vec<f32>,
-        biases: Vec<f32>,
-    ) {
-        self.layers.push(Layer {
-            input_dim,
-            output_dim,
-            weights,
-            biases,
-            act_func: Self::sigmoid,
-        })
-    }
-
-    #[inline]
-    fn relu(x: f32) -> f32 {
-        if x > 0.0 { x } else { 0.0 }
-    }
-
-    #[inline]
-    fn sigmoid(x: f32) -> f32 {
-        1.0 / (1.0 + (-x).exp())
-    }
-
-    fn compute_internal(&self, bufs: &mut SurfMlpBuffers) {
-        bufs.layers
-            .get_input()
-            .resize(self.layers[0].output_size(), 0.0);
-        self.layers[0].compute(&bufs.input, bufs.layers.get_input());
-
-        for i in 1..(self.layers.len() - 1) {
-            {
-                let layer = &self.layers[i];
-                let (input_buf, output_buf) = bufs.layers.get_buffers();
-                output_buf.resize(layer.output_size(), 0.0);
-                layer.compute(input_buf, output_buf);
+        for layer in &self.hidden_layers {
+            layer.compute(input, output);
+            for value in output.iter_mut() {
+                *value = relu(*value);
             }
-            bufs.layers.swap();
+            std::mem::swap(input, output);
         }
 
-        let last_layer = &self.layers[self.layers.len() - 1];
-        last_layer.compute(bufs.layers.get_input(), &mut bufs.output);
+        self.output_layer.compute(input, output);
+        let &[score, x, y, size] = output.as_slice() else {
+            unreachable!("size of the output layer is checked on construction");
+        };
+        let score = sigmoid(score);
+        (score > self.thresh).then(|| Prediction {
+            score,
+            x: sigmoid(x),
+            y: sigmoid(y),
+            size: sigmoid(size),
+        })
     }
 }
 
-struct Layer {
-    input_dim: usize,
-    output_dim: usize,
+#[inline]
+fn relu(x: f32) -> f32 {
+    if x > 0.0 { x } else { 0.0 }
+}
+
+#[inline]
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// A fully connected layer, without its activation function.
+pub struct Layer {
+    /// The weights of all outputs for the first input, followed by those for the second input, etc.
     weights: Vec<f32>,
     biases: Vec<f32>,
-    act_func: fn(f32) -> f32,
 }
 
 impl Layer {
-    fn compute(&self, input: &[f32], output: &mut [f32]) {
-        #[cfg(feature = "rayon")]
-        let it = self.weights.par_chunks(self.input_dim);
+    /// Create a layer from the weights of all inputs for the first output, followed by those for the second output,
+    /// etc. There is one bias for each output.
+    pub fn new(weights: &[f32], biases: Vec<f32>) -> Self {
+        let output_dim = biases.len();
+        assert!(output_dim > 0 && weights.len().is_multiple_of(output_dim));
+        let input_dim = weights.len() / output_dim;
 
-        #[cfg(not(feature = "rayon"))]
-        let it = self.weights.chunks(self.input_dim);
-
-        it.zip(&self.biases)
-            .zip(output)
-            .for_each(|((weights, bias), output)| {
-                let x = math::vector_inner_product(input, weights) + bias;
-                *output = (self.act_func)(x);
-            });
+        let mut transposed = Vec::with_capacity(weights.len());
+        for input in 0..input_dim {
+            transposed.extend(weights.iter().skip(input).step_by(input_dim));
+        }
+        Layer {
+            weights: transposed,
+            biases,
+        }
     }
 
-    #[inline]
-    fn input_size(&self) -> usize {
-        self.input_dim
+    fn input_dim(&self) -> usize {
+        self.weights.len() / self.biases.len()
     }
 
-    #[inline]
-    fn output_size(&self) -> usize {
-        self.output_dim
-    }
-}
+    /// Multiply the input by the weights and add the biases.
+    ///
+    /// The order of the weights makes it possible to compute multiple outputs at once with SIMD instructions, while
+    /// still adding up the terms of each output one by one. A loop that computes the inner products one after the
+    /// other can not be vectorized by the compiler, as changing the order of the additions affects the outcome.
+    fn compute(&self, input: &[f32], output: &mut Vec<f32>) {
+        let output_dim = self.biases.len();
+        output.clear();
+        output.resize(output_dim, 0.0);
 
-impl SurfMlpClassifier {
-    pub fn classify(
-        &self,
-        output: &mut Vec<f32>,
-        bufs: &mut SurfMlpBuffers,
-        feature_map: &mut SurfMlpFeatureMap,
-        roi: Rectangle,
-    ) -> Score {
-        let input_layer = self.layers.first().expect("No layers");
-        bufs.input.resize(input_layer.input_size(), 0.0);
+        // Many of the inputs are zero due to the activation function of the previous layer.
+        let mut terms = input
+            .iter()
+            .zip(self.weights.chunks_exact(output_dim))
+            .filter(|&(&x, _)| x != 0.0);
 
-        let num_layers = self.layers.len();
-        let output_layer = self.layers.get(num_layers - 1).expect("No layers");
-        bufs.output.resize(output_layer.output_size(), 0.0);
-
-        {
-            let mut dest = bufs.input.as_mut_ptr();
-            unsafe {
-                for &feature_id in &self.feature_ids[..] {
-                    feature_map.get_feature_vector(feature_id, dest, roi);
-                    dest = dest.add(SurfMlpFeatureMap::FEATURE_DIM);
+        // Handle a few inputs at a time, to avoid loading and storing the output for each of them.
+        loop {
+            match [terms.next(), terms.next(), terms.next(), terms.next()] {
+                [
+                    Some((x0, w0)),
+                    Some((x1, w1)),
+                    Some((x2, w2)),
+                    Some((x3, w3)),
+                ] => {
+                    let weights = w0.iter().zip(w1).zip(w2).zip(w3);
+                    for (sum, (((w0, w1), w2), w3)) in output.iter_mut().zip(weights) {
+                        *sum = *sum + x0 * w0 + x1 * w1 + x2 * w2 + x3 * w3;
+                    }
+                }
+                rest => {
+                    for (x, weights) in rest.into_iter().flatten() {
+                        for (sum, weight) in output.iter_mut().zip(weights) {
+                            *sum += x * weight;
+                        }
+                    }
+                    break;
                 }
             }
         }
 
-        self.compute_internal(bufs);
+        for (sum, bias) in output.iter_mut().zip(&self.biases) {
+            *sum += bias;
+        }
+    }
+}
 
-        let score = *bufs.output.first().expect("No score");
-        let score = Score {
-            positive: score > self.thresh,
-            score,
-        };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        output.clear();
-        output.extend_from_slice(&bufs.output);
+    #[test]
+    fn layer_multiplies_by_weights_and_adds_biases() {
+        // Cover all remainders of the number of (nonzero) inputs that are handled at a time.
+        for input_dim in 1..12 {
+            for num_zeros in 0..input_dim {
+                let input: Vec<f32> = (0..input_dim)
+                    .map(|i| if i < num_zeros { 0.0 } else { i as f32 + 1.5 })
+                    .collect();
+                let weights: Vec<f32> = (0..3 * input_dim).map(|i| (i % 7) as f32 - 2.5).collect();
+                let biases = vec![1.0, -2.0, 0.5];
+                let expected: Vec<f32> = weights
+                    .chunks(input_dim)
+                    .zip(&biases)
+                    .map(|(w, bias)| w.iter().zip(&input).map(|(w, x)| w * x).sum::<f32>() + bias)
+                    .collect();
 
-        score
+                let mut output = vec![42.0; 5];
+                Layer::new(&weights, biases).compute(&input, &mut output);
+                assert_eq!(output, expected);
+            }
+        }
     }
 }

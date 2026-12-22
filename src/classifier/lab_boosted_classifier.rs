@@ -16,7 +16,6 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-use super::Score;
 use crate::ImageData;
 use crate::feat::LabBoostedFeatureMap;
 
@@ -54,6 +53,7 @@ impl LabBoostedClassifier {
     }
 
     /// Classify the window of the given size at (x, y).
+    /// Returns its score, or `None` if it is not a face.
     pub fn classify(
         &self,
         image: &ImageData<'_>,
@@ -61,7 +61,7 @@ impl LabBoostedClassifier {
         x: usize,
         y: usize,
         size: usize,
-    ) -> Score {
+    ) -> Option<f32> {
         let width = feature_map.width();
         let values = &feature_map.values()[y * width + x..];
 
@@ -71,18 +71,11 @@ impl LabBoostedClassifier {
                 let value = values[usize::from(feature.y) * width + usize::from(feature.x)];
                 score += feature.weights[usize::from(value)];
             }
-            // Written such that NaN is rejected.
-            if !(score >= group.thresh) {
-                return Score {
-                    positive: false,
-                    score,
-                };
+            if score < group.thresh {
+                return None;
             }
         }
-        Score {
-            positive: std_dev(image, x, y, size) > MIN_STD_DEV,
-            score,
-        }
+        (std_dev(image, x, y, size) > MIN_STD_DEV).then_some(score)
     }
 }
 

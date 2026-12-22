@@ -20,7 +20,6 @@ mod classifier;
 mod common;
 mod detector;
 mod feat;
-pub mod math;
 pub mod model;
 
 pub use crate::common::FaceInfo;

@@ -21,8 +21,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::classifier::{Feature, Group, LabBoostedClassifier, SurfMlpClassifier};
-use crate::feat::SurfMlpFeatureMap;
+use crate::classifier::{Feature, Group, LabBoostedClassifier, Layer, SurfMlpClassifier};
+use crate::feat::SurfFeature;
 
 /// A trained face detection model.
 ///
@@ -68,7 +68,11 @@ pub fn load_model(path: impl AsRef<Path>) -> Result<Model, io::Error> {
 ///
 /// Fails if reading fails, or if the data is not a valid model.
 pub fn read_model<R: Read>(reader: R) -> Result<Model, io::Error> {
-    ModelReader { reader }.read()
+    ModelReader {
+        reader,
+        surf_features: SurfFeature::pool(),
+    }
+    .read()
 }
 
 const LAB_BOOSTED: i32 = 0;
@@ -84,6 +88,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 struct ModelReader<R> {
     reader: R,
+    /// Features are referred to by their position in this list.
+    surf_features: Vec<SurfFeature>,
 }
 
 impl<R: Read> ModelReader<R> {
@@ -199,45 +205,53 @@ impl<R: Read> ModelReader<R> {
     }
 
     fn read_surf_mlp(&mut self) -> io::Result<SurfMlpClassifier> {
-        let num_dims = self.read_count("layers")?;
-        if num_dims < 2 {
+        // This includes the input layer.
+        let num_layers = self.read_count("layers")?;
+        if num_layers < 2 {
             return Err(invalid("a perceptron needs an output layer"));
         }
-        let num_features = self.read_count("SURF features")?;
 
-        let mut classifier = SurfMlpClassifier::new();
+        let num_features = self.read_count("SURF features")?;
+        let mut features = Vec::new();
         for _ in 0..num_features {
             // Identifiers start at 1.
-            match usize::try_from(self.read_i32()?) {
-                Ok(id @ 1..=SurfMlpFeatureMap::NUM_FEATURES) => classifier.add_feature_id(id - 1),
-                _ => return Err(invalid("SURF feature out of range")),
-            }
+            let id = usize::try_from(self.read_i32()?).unwrap_or(0);
+            let feature = id.checked_sub(1).and_then(|i| self.surf_features.get(i));
+            features.push(*feature.ok_or_else(|| invalid("SURF feature out of range"))?);
         }
-        classifier.set_threshold(self.read_f32()?);
+        let thresh = self.read_f32()?;
 
-        let mut input_dim = self.read_count("inputs")?;
-        if input_dim != num_features * SurfMlpFeatureMap::FEATURE_DIM {
+        let mut dim = self.read_count("inputs")?;
+        if dim != num_features * SurfFeature::DIM {
             return Err(invalid(
                 "size of the input layer does not match the features",
             ));
         }
-        for i in 1..num_dims {
-            let output_dim = self.read_count("outputs")?;
-            let weights = self.read_f32s(input_dim * output_dim)?;
-            let biases = self.read_f32s(output_dim)?;
-            if i == num_dims - 1 {
-                if output_dim != SurfMlpClassifier::OUTPUT_DIM {
-                    return Err(invalid(format!(
-                        "unexpected size of the output layer: {output_dim}"
-                    )));
-                }
-                classifier.add_output_layer(input_dim, output_dim, weights, biases);
-            } else {
-                classifier.add_layer(input_dim, output_dim, weights, biases);
-            }
-            input_dim = output_dim;
+        let mut hidden_layers = Vec::new();
+        for _ in 1..num_layers - 1 {
+            let layer = self.read_layer(&mut dim)?;
+            hidden_layers.push(layer);
         }
-        Ok(classifier)
+        let output_layer = self.read_layer(&mut dim)?;
+        if dim != SurfMlpClassifier::OUTPUT_DIM {
+            return Err(invalid(format!(
+                "unexpected size of the output layer: {dim}"
+            )));
+        }
+        Ok(SurfMlpClassifier::new(
+            features,
+            thresh,
+            hidden_layers,
+            output_layer,
+        ))
+    }
+
+    /// Read a layer, given the size of the previous one. Updates it to the size of this layer.
+    fn read_layer(&mut self, dim: &mut usize) -> io::Result<Layer> {
+        let input_dim = std::mem::replace(dim, self.read_count("outputs")?);
+        let weights = self.read_f32s(input_dim * *dim)?;
+        let biases = self.read_f32s(*dim)?;
+        Ok(Layer::new(&weights, biases))
     }
 
     /// Read a number of things, of which there has to be at least one.

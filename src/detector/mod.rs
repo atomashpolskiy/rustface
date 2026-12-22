@@ -21,7 +21,6 @@ use std::{cmp, ptr};
 use crate::Detector;
 use crate::classifier::{LabBoostedClassifier, SurfMlpBuffers, SurfMlpClassifier};
 use crate::common::{FaceInfo, ImageData, ImagePyramid, Rectangle, resize_image};
-use crate::feat::FeatureMap;
 use crate::feat::LabBoostedFeatureMap;
 use crate::feat::SurfMlpFeatureMap;
 use crate::model::Model;
@@ -135,7 +134,7 @@ impl FuStDetector {
             feature_maps: FeatureMaps {
                 lab_boosted: LabBoostedFeatureMap::new(),
                 surf_mlp: SurfMlpFeatureMap::new(),
-                surf_buf: SurfMlpBuffers::new(),
+                surf_buf: SurfMlpBuffers::default(),
             },
             model,
             wnd_data_buf: vec![0; (wnd_size * wnd_size) as usize],
@@ -303,14 +302,13 @@ impl FuStDetector {
             for y in (0..=max_y).step_by(self.slide_wnd_step_y as usize) {
                 for x in (0..=max_x).step_by(self.slide_wnd_step_x as usize) {
                     for (classifier, candidates) in classifiers.iter().zip(&mut candidates) {
-                        let score = classifier.classify(
+                        if let Some(score) = classifier.classify(
                             &image_scaled,
                             feature_map,
                             x as usize,
                             y as usize,
                             self.wnd_size as usize,
-                        );
-                        if score.is_positive() {
+                        ) {
                             let mut face = FaceInfo::new();
                             *face.bbox_mut() = Rectangle::new(
                                 (x as f32 / scale_factor + 0.5) as i32,
@@ -318,7 +316,7 @@ impl FuStDetector {
                                 size,
                                 size,
                             );
-                            face.set_score(f64::from(score.score()));
+                            face.set_score(f64::from(score));
                             candidates.push(face);
                         }
                     }
@@ -339,7 +337,6 @@ impl FuStDetector {
         mut faces: Vec<FaceInfo>,
         image: &ImageData<'_>,
     ) -> Vec<FaceInfo> {
-        let mut outputs = Vec::new();
         faces.retain_mut(|face| {
             let bbox = face.bbox();
             if bbox.x() + bbox.width() as i32 <= 0 || bbox.y() + bbox.height() as i32 <= 0 {
@@ -348,29 +345,24 @@ impl FuStDetector {
 
             self.get_window_data(image, face.bbox_mut());
             let maps = &mut self.feature_maps;
-            maps.surf_mlp.compute(&ImageData::new(
-                &self.wnd_data,
-                self.wnd_size,
-                self.wnd_size,
-            ));
-            let window = Rectangle::new(0, 0, self.wnd_size, self.wnd_size);
-            let score =
-                classifier.classify(&mut outputs, &mut maps.surf_buf, &mut maps.surf_mlp, window);
-            if !score.is_positive() {
+            let (rows, _) = self.wnd_data.as_chunks();
+            maps.surf_mlp
+                .compute(rows.try_into().expect("window of 40x40"));
+            let Some(prediction) = classifier.classify(&maps.surf_mlp, &mut maps.surf_buf) else {
                 return false;
-            }
+            };
 
             let bbox = face.bbox_mut();
             let (x, y) = (bbox.x() as f32, bbox.y() as f32);
             let (w, h) = (bbox.width() as f32, bbox.height() as f32);
-            let size = ((outputs[3] * 2.0 - 1.0) * w + w + 0.5).floor();
+            let size = ((prediction.size * 2.0 - 1.0) * w + w + 0.5).floor();
             *bbox = Rectangle::new(
-                ((outputs[1] * 2.0 - 1.0) * w + x + (w - size) * 0.5 + 0.5).floor() as i32,
-                ((outputs[2] * 2.0 - 1.0) * h + y + (h - size) * 0.5 + 0.5).floor() as i32,
+                ((prediction.x * 2.0 - 1.0) * w + x + (w - size) * 0.5 + 0.5).floor() as i32,
+                ((prediction.y * 2.0 - 1.0) * h + y + (h - size) * 0.5 + 0.5).floor() as i32,
                 size as u32,
                 size as u32,
             );
-            face.set_score(f64::from(score.score()));
+            face.set_score(f64::from(prediction.score));
             true
         });
         faces
