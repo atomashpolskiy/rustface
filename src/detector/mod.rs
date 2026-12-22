@@ -20,7 +20,7 @@ use std::iter;
 
 use crate::Detector;
 use crate::classifier::{LabBoostedClassifier, SurfMlpBuffers, SurfMlpClassifier};
-use crate::common::{FaceInfo, ImageData, Rectangle, Resizer, View};
+use crate::common::{FaceInfo, ImageData, Rectangle, Resizer, View, map_with};
 use crate::feat::LabBoostedFeatureMap;
 use crate::model::Model;
 
@@ -29,10 +29,13 @@ const FUST_MIN_WINDOW_SIZE: u32 = 20;
 /// Width and height of the windows that are classified. Faces are found by scaling the image.
 const WINDOW_SIZE: usize = 40;
 
+/// The number of rows of windows, and that of individual windows, that are worth involving another thread for.
+/// Both take in the order of 50 to 100 microseconds.
+const ROWS_PER_BLOCK: usize = 8;
+const MIN_WINDOWS_PER_THREAD: usize = 16;
+
 pub struct FuStDetector {
     model: Model,
-    lab_scanner: LabScanner,
-    window_classifier: WindowClassifier,
     slide_wnd_step_x: u32,
     slide_wnd_step_y: u32,
     min_face_size: u32,
@@ -45,8 +48,6 @@ impl FuStDetector {
     pub fn new(model: Model) -> Self {
         FuStDetector {
             model,
-            lab_scanner: LabScanner::new(),
-            window_classifier: WindowClassifier::new(),
             slide_wnd_step_x: 4,
             slide_wnd_step_y: 4,
             min_face_size: FUST_MIN_WINDOW_SIZE,
@@ -132,9 +133,8 @@ fn is_legal_image(image: &ImageData<'_>) -> bool {
 }
 
 impl FuStDetector {
-    fn detect_impl(&mut self, image: &ImageData<'_>, scales: &[f32]) -> Vec<FaceInfo> {
-        let model = self.model.clone();
-        let funnel = model.funnel();
+    fn detect_impl(&self, image: &ImageData<'_>, scales: &[f32]) -> Vec<FaceInfo> {
+        let funnel = self.model.funnel();
         let mut candidates = self.scan_image(&funnel.first, image, scales);
 
         for (i, hierarchy) in funnel.rest.iter().enumerate() {
@@ -148,10 +148,15 @@ impl FuStDetector {
                         .flat_map(|&source| candidates[source].iter().copied())
                         .collect();
                     for (k, stage) in cascade.stages.iter().enumerate() {
-                        faces = faces
-                            .iter()
-                            .filter_map(|face| self.window_classifier.refine(stage, face, image))
-                            .collect();
+                        faces = map_with(
+                            &faces,
+                            MIN_WINDOWS_PER_THREAD,
+                            WindowClassifier::new,
+                            |classifier, face| classifier.refine(stage, face, image),
+                        )
+                        .into_iter()
+                        .flatten()
+                        .collect();
                         if k < cascade.stages.len() - 1 {
                             faces = non_maximum_suppression(faces, 0.8);
                         } else if is_last_hierarchy {
@@ -168,22 +173,37 @@ impl FuStDetector {
     /// Apply the classifiers of the first hierarchy to all windows, at all scales.
     /// Returns the windows selected by each of the classifiers.
     fn scan_image(
-        &mut self,
+        &self,
         classifiers: &[LabBoostedClassifier],
         image: &ImageData<'_>,
         scales: &[f32],
     ) -> Vec<Vec<FaceInfo>> {
-        let mut candidates = vec![Vec::new(); classifiers.len()];
-        let step = (self.slide_wnd_step_x, self.slide_wnd_step_y);
-        for &scale in scales {
-            self.lab_scanner
-                .scan(classifiers, image, scale, step, &mut candidates);
-        }
-        candidates
-            .into_iter()
-            .map(|candidates| non_maximum_suppression(candidates, 0.8))
-            .collect()
+        let step = (
+            self.slide_wnd_step_x as usize,
+            self.slide_wnd_step_y as usize,
+        );
+        let candidates = map_with(scales, 1, LabScanner::new, |scanner, &scale| {
+            scanner.scan(classifiers, image, scale, step)
+        });
+        let candidates = concat_each(classifiers.len(), candidates);
+        map_with(
+            &candidates,
+            1,
+            || (),
+            |_, candidates| non_maximum_suppression(candidates.clone(), 0.8),
+        )
     }
+}
+
+/// Concatenate the first lists of all parts, the second ones, etc.
+fn concat_each<T>(num_lists: usize, parts: Vec<Vec<Vec<T>>>) -> Vec<Vec<T>> {
+    let mut lists: Vec<Vec<T>> = iter::repeat_with(Vec::new).take(num_lists).collect();
+    for part in parts {
+        for (list, mut items) in lists.iter_mut().zip(part) {
+            list.append(&mut items);
+        }
+    }
+    lists
 }
 
 /// Applies the fast classifiers of the first hierarchy to all windows in an image.
@@ -191,8 +211,6 @@ struct LabScanner {
     resizer: Resizer,
     scaled: Vec<u8>,
     feature_map: LabBoostedFeatureMap,
-    /// Horizontal position and score of the selected windows in a row.
-    selected: Vec<(usize, f32)>,
 }
 
 impl LabScanner {
@@ -201,19 +219,17 @@ impl LabScanner {
             resizer: Resizer::default(),
             scaled: Vec::new(),
             feature_map: LabBoostedFeatureMap::new(),
-            selected: Vec::new(),
         }
     }
 
-    /// Scale the image, and add the windows selected by each of the classifiers to its list of candidates.
+    /// Scale the image, and find the windows that are selected by each of the classifiers.
     fn scan(
         &mut self,
         classifiers: &[LabBoostedClassifier],
         image: &ImageData<'_>,
         scale: f32,
-        (step_x, step_y): (u32, u32),
-        candidates: &mut [Vec<FaceInfo>],
-    ) {
+        (step_x, step_y): (usize, usize),
+    ) -> Vec<Vec<FaceInfo>> {
         let width = (image.width() as f32 * scale) as usize;
         let height = (image.height() as f32 * scale) as usize;
         // Rounding may have made the image slightly smaller than the window.
@@ -221,7 +237,7 @@ impl LabScanner {
             width.checked_sub(WINDOW_SIZE),
             height.checked_sub(WINDOW_SIZE),
         ) else {
-            return;
+            return Vec::new();
         };
 
         self.scaled.resize(width * height, 0);
@@ -229,29 +245,31 @@ impl LabScanner {
             .resize(View::from(image), &mut self.scaled, width);
         let image = ImageData::new(&self.scaled, width as u32, height as u32);
         self.feature_map.compute(&image);
+        let feature_map = &self.feature_map;
 
         let size = (WINDOW_SIZE as f32 / scale + 0.5) as u32;
-        for y in (0..=max_y).step_by(step_y as usize) {
-            for (classifier, candidates) in classifiers.iter().zip(&mut *candidates) {
-                classifier.classify_row(
-                    &image,
-                    &self.feature_map,
-                    (0..=max_x).step_by(step_x as usize),
-                    y,
-                    WINDOW_SIZE,
-                    &mut self.selected,
-                );
-                candidates.extend(self.selected.iter().map(|&(x, score)| {
-                    let bbox = Rectangle::new(
-                        (x as f32 / scale + 0.5) as i32,
-                        (y as f32 / scale + 0.5) as i32,
-                        size,
-                        size,
-                    );
-                    FaceInfo::with(bbox, f64::from(score))
-                }));
+        let rows: Vec<usize> = (0..=max_y).step_by(step_y).collect();
+        let blocks: Vec<&[usize]> = rows.chunks(ROWS_PER_BLOCK).collect();
+        let candidates = map_with(&blocks, 1, Vec::new, |selected, rows| {
+            let mut candidates = vec![Vec::new(); classifiers.len()];
+            for &y in *rows {
+                for (classifier, candidates) in classifiers.iter().zip(&mut candidates) {
+                    let windows = (0..=max_x).step_by(step_x);
+                    classifier.classify_row(&image, feature_map, windows, y, WINDOW_SIZE, selected);
+                    candidates.extend(selected.iter().map(|&(x, score)| {
+                        let bbox = Rectangle::new(
+                            (x as f32 / scale + 0.5) as i32,
+                            (y as f32 / scale + 0.5) as i32,
+                            size,
+                            size,
+                        );
+                        FaceInfo::with(bbox, f64::from(score))
+                    }));
+                }
             }
-        }
+            candidates
+        });
+        concat_each(classifiers.len(), candidates)
     }
 }
 

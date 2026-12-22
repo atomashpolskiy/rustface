@@ -17,9 +17,11 @@
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
 mod image_data;
+mod parallel;
 mod resize;
 
 pub use self::image_data::ImageData;
+pub use self::parallel::map_with;
 pub use self::resize::{Resizer, View};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
