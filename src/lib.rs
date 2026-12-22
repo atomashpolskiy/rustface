@@ -26,7 +26,7 @@ pub mod model;
 pub use crate::common::FaceInfo;
 pub use crate::common::ImageData;
 pub use crate::common::Rectangle;
-pub use crate::model::{load_model, read_model, Model};
+pub use crate::model::{Model, load_model, read_model};
 
 use crate::detector::FuStDetector;
 use std::io;

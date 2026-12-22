@@ -17,8 +17,8 @@
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
 use super::Score;
-use crate::feat::LabBoostedFeatureMap;
 use crate::Rectangle;
+use crate::feat::LabBoostedFeatureMap;
 
 #[derive(Clone)]
 pub struct LabBoostedClassifier {

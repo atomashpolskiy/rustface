@@ -16,10 +16,10 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
+use crate::ImageData;
 use crate::common::{Rectangle, Seq};
 use crate::feat::FeatureMap;
 use crate::math;
-use crate::ImageData;
 use std::ptr;
 
 #[cfg(feature = "rayon")]

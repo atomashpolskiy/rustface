@@ -68,7 +68,9 @@ fn detector() -> Box<dyn Detector> {
 }
 
 fn load(name: &str) -> image::GrayImage {
-    image::open(format!("assets/test/{name}")).unwrap().to_luma8()
+    image::open(format!("assets/test/{name}"))
+        .unwrap()
+        .to_luma8()
 }
 
 fn detect(detector: &mut dyn Detector, image: &image::GrayImage) -> Vec<FaceInfo> {
@@ -94,7 +96,10 @@ fn assert_faces(actual: &[FaceInfo], expected: &[Expected]) {
 
 #[test]
 fn scientists() {
-    assert_faces(&detect(&mut *detector(), &load("scientists.jpg")), SCIENTISTS);
+    assert_faces(
+        &detect(&mut *detector(), &load("scientists.jpg")),
+        SCIENTISTS,
+    );
 }
 
 #[test]

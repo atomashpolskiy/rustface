@@ -17,9 +17,9 @@
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
 use super::Score;
+use crate::Rectangle;
 use crate::feat::SurfMlpFeatureMap;
 use crate::math;
-use crate::Rectangle;
 use std::mem;
 
 #[cfg(feature = "rayon")]
@@ -133,11 +133,7 @@ impl SurfMlpClassifier {
 
     #[inline]
     fn relu(x: f32) -> f32 {
-        if x > 0.0 {
-            x
-        } else {
-            0.0
-        }
+        if x > 0.0 { x } else { 0.0 }
     }
 
     #[inline]

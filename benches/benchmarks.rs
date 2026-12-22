@@ -3,7 +3,7 @@
 use std::hint::black_box;
 use std::time::Duration;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use rustface::{Detector, ImageData};
 
 const MODEL: &str = "model/seeta_fd_frontal_v1.0.bin";

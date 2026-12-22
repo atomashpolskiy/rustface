@@ -116,7 +116,7 @@ impl ImagePyramid {
     }
 
     #[inline]
-    pub fn get_image_1x(&self) -> ImageData {
+    pub fn get_image_1x(&self) -> ImageData<'_> {
         ImageData::new(&self.img_buf, self.width1x, self.height1x)
     }
 
@@ -146,7 +146,7 @@ impl ImagePyramid {
         }
     }
 
-    pub fn get_next_scale_image(&mut self) -> Option<(ImageData, f32)> {
+    pub fn get_next_scale_image(&mut self) -> Option<(ImageData<'_>, f32)> {
         if self.scale_factor < self.min_scale {
             return None;
         }

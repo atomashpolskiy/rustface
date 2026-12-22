@@ -19,13 +19,13 @@
 use std::cmp::Ordering::*;
 use std::{cmp, ptr};
 
+use crate::Detector;
 use crate::classifier::{Classifier, Score, SurfMlpBuffers};
-use crate::common::{resize_image, FaceInfo, ImageData, ImagePyramid, Rectangle, Seq};
+use crate::common::{FaceInfo, ImageData, ImagePyramid, Rectangle, Seq, resize_image};
 use crate::feat::FeatureMap;
 use crate::feat::LabBoostedFeatureMap;
 use crate::feat::SurfMlpFeatureMap;
 use crate::model::Model;
-use crate::Detector;
 
 const FUST_MIN_WINDOW_SIZE: u32 = 20;
 
