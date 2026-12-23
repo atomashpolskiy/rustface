@@ -18,279 +18,152 @@
 
 use crate::ImageData;
 
-use num::integer::Integer;
-use num::traits::WrappingAdd;
+/// Width and height of the rectangles that are compared to each other.
+const RECT_SIZE: usize = 3;
 
-use crate::common::Rectangle;
-use crate::feat::FeatureMap;
-use crate::math;
+/// Width and height of a feature, which consists of 3x3 rectangles.
+const FEATURE_SIZE: usize = 3 * RECT_SIZE;
 
+/// Locally Assembled Binary features.
+///
+/// Each feature compares the brightness of the rectangle in the center of an area of 3x3 rectangles to that of the
+/// 8 rectangles around it. The outcomes of these comparisons are the bits of the value of the feature.
 pub struct LabBoostedFeatureMap {
-    width: u32,
-    height: u32,
-    length: usize,
-    feat_map: Vec<u8>,
-    rect_sum: Vec<i32>,
-    int_img: Vec<i32>,
-    square_int_img: Vec<u32>,
-    rect_width: u32,
-    rect_height: u32,
-    num_rect: u32,
-}
-
-impl FeatureMap for LabBoostedFeatureMap {
-    fn compute(&mut self, image: &ImageData) {
-        let input = image.data();
-        let width = image.width();
-        let height = image.height();
-
-        if width == 0 || height == 0 {
-            panic!("Illegal arguments: width ({}), height ({})", width, height);
-        }
-
-        self.reshape(width, height);
-        self.compute_integral_images(input);
-        self.compute_rect_sum();
-        self.compute_feature_map();
-    }
+    width: usize,
+    /// The value of the feature at every position, as far as the feature fits in the image.
+    /// Rows have the width of the image, but their last few columns are not used.
+    values: Vec<u8>,
+    /// Circular buffer with the sums of the rectangles for the rows of the image that are needed to compute a row of
+    /// features. The sum of a rectangle is stored at the position of its top left corner.
+    rect_sums: Vec<Vec<u16>>,
 }
 
 impl LabBoostedFeatureMap {
-    #[inline]
     pub fn new() -> Self {
         LabBoostedFeatureMap {
             width: 0,
-            height: 0,
-            length: 0,
-            feat_map: Vec::new(),
-            rect_sum: Vec::new(),
-            int_img: Vec::new(),
-            square_int_img: Vec::new(),
-            rect_width: 3,
-            rect_height: 3,
-            num_rect: 3,
+            values: Vec::new(),
+            // The rectangles of a feature start at rows 0, 3 and 6.
+            rect_sums: vec![Vec::new(); 2 * RECT_SIZE + 1],
         }
     }
 
+    /// The values of the features in a row of the image.
     #[inline]
-    pub fn get_feature_val(&self, offset_x: i32, offset_y: i32, roi: Rectangle) -> u8 {
-        let i = (roi.y() + offset_y) * (self.width as i32) + roi.x() + offset_x;
-        self.feat_map[i as usize]
+    pub fn row(&self, y: usize) -> &[u8] {
+        &self.values[y * self.width..][..self.width - FEATURE_SIZE + 1]
     }
 
-    pub fn get_std_dev(&self, roi: Rectangle) -> f64 {
-        let roi_width = roi.width() as i32;
-        let roi_height = roi.height() as i32;
-        let roi_x = roi.x();
-        let roi_y = roi.y();
-        let self_width = self.width as i32;
+    /// Compute the features of an image, which has to be large enough for at least one.
+    pub fn compute(&mut self, image: &ImageData<'_>) {
+        let width = image.width() as usize;
+        let height = image.height() as usize;
+        assert!(width >= FEATURE_SIZE && height >= FEATURE_SIZE);
 
-        let mean;
-        let m2;
-        let area = f64::from(roi_width * roi_height);
-
-        match (roi_x, roi_y) {
-            (0, 0) => {
-                let bottom_right = (roi_height - 1) * self_width + roi_width - 1;
-                mean = f64::from(self.int_img[bottom_right as usize]) / area;
-                m2 = f64::from(self.square_int_img[bottom_right as usize]) / area;
-            }
-            (0, _) => {
-                let top_right = (roi_y - 1) * self_width + roi_width - 1;
-                let bottom_right = top_right + roi_height * self_width;
-                mean = f64::from(
-                    self.int_img[bottom_right as usize] - self.int_img[top_right as usize],
-                ) / area;
-                m2 = f64::from(
-                    self.square_int_img[bottom_right as usize]
-                        - self.square_int_img[top_right as usize],
-                ) / area;
-            }
-            (_, 0) => {
-                let bottom_left = (roi_height - 1) * self_width + roi_x - 1;
-                let bottom_right = bottom_left + roi_width;
-                mean = f64::from(
-                    self.int_img[bottom_right as usize] - self.int_img[bottom_left as usize],
-                ) / area;
-                m2 = f64::from(
-                    self.square_int_img[bottom_right as usize]
-                        - self.square_int_img[bottom_left as usize],
-                ) / area;
-            }
-            (_, _) => {
-                let top_left = (roi_y - 1) * self_width + roi_x - 1;
-                let top_right = top_left + roi_width;
-                let bottom_left = top_left + roi_height * self_width;
-                let bottom_right = bottom_left + roi_width;
-                mean = f64::from(
-                    self.int_img[bottom_right as usize] - self.int_img[bottom_left as usize]
-                        + self.int_img[top_left as usize]
-                        - self.int_img[top_right as usize],
-                ) / area;
-                m2 = f64::from(
-                    self.square_int_img[bottom_right as usize]
-                        .wrapping_sub(self.square_int_img[bottom_left as usize])
-                        .wrapping_add(self.square_int_img[top_left as usize])
-                        .wrapping_sub(self.square_int_img[top_right as usize]),
-                ) / area;
-            }
-        }
-
-        (m2 - mean * mean).sqrt()
-    }
-
-    fn reshape(&mut self, width: u32, height: u32) {
         self.width = width;
-        self.height = height;
-        self.length = width as usize * height as usize;
-
-        self.feat_map.resize(self.length, 0);
-        self.rect_sum.resize(self.length, 0);
-        self.int_img.resize(self.length, 0);
-        self.square_int_img.resize(self.length, 0);
-    }
-
-    fn compute_integral_images(&mut self, input: &[u8]) {
-        assert_eq!(input.len(), self.length);
-
-        unsafe {
-            math::copy_u8_to_i32(input, &mut self.int_img);
-            math::square(&self.int_img, &mut self.square_int_img);
-
-            LabBoostedFeatureMap::compute_integral(
-                self.int_img.as_mut_ptr(),
-                self.width,
-                self.height,
-            );
-            LabBoostedFeatureMap::compute_integral(
-                self.square_int_img.as_mut_ptr(),
-                self.width,
-                self.height,
-            );
-        }
-    }
-
-    unsafe fn compute_integral<T: Integer + WrappingAdd + Copy>(
-        data: *mut T,
-        width: u32,
-        height: u32,
-    ) {
-        let mut src = data;
-        let mut dest = data;
-        let mut dest_previous_row = dest;
-
-        *dest = *src;
-        src = src.offset(1);
-        for _ in 1..width {
-            *dest.offset(1) = *dest + *src;
-
-            src = src.offset(1);
-            dest = dest.offset(1);
+        self.values.resize(width * (height - FEATURE_SIZE + 1), 0);
+        for sums in &mut self.rect_sums {
+            sums.resize(width - RECT_SIZE + 1, 0);
         }
 
-        dest = dest.offset(1);
-        for _ in 1..height {
-            let mut s: T = num::zero();
-            for _ in 0..width {
-                s = s + *src;
-                // overflow does happen here for the list of squares..
-                // original code does not seem to worry about this though
-                *dest = (*dest_previous_row).wrapping_add(&s);
+        let num_buffers = self.rect_sums.len();
+        for y in 0..=height - RECT_SIZE {
+            let rows = &image.data()[y * width..][..RECT_SIZE * width];
+            sum_rects(rows, &mut self.rect_sums[y % num_buffers]);
 
-                src = src.offset(1);
-                dest = dest.offset(1);
-                dest_previous_row = dest_previous_row.offset(1);
+            if let Some(y) = y.checked_sub(2 * RECT_SIZE) {
+                let [top, middle, bottom] =
+                    [0, 1, 2].map(|i| self.rect_sums[(y + i * RECT_SIZE) % num_buffers].as_slice());
+                let values = &mut self.values[y * width..][..width - FEATURE_SIZE + 1];
+                compute_features(top, middle, bottom, values);
             }
         }
     }
+}
 
-    fn compute_rect_sum(&mut self) {
-        let width = (self.width - self.rect_width) as usize;
-        let height = self.height - self.rect_height;
+/// Compute the sums of all 3x3 rectangles in 3 rows of an image.
+fn sum_rects(rows: &[u8], sums: &mut [u16]) {
+    let width = rows.len() / RECT_SIZE;
+    let (top, rest) = rows.split_at(width);
+    let (middle, bottom) = rest.split_at(width);
+    let n = sums.len();
 
-        let int_img_ptr = self.int_img.as_ptr();
-        let rect_sum_ptr = self.rect_sum.as_mut_ptr();
+    let column = |x: usize| {
+        let pixels = [top, middle, bottom].map(|row| &row[x..][..n]);
+        move |i: usize| u16::from(pixels[0][i]) + u16::from(pixels[1][i]) + u16::from(pixels[2][i])
+    };
+    let (left, center, right) = (column(0), column(1), column(2));
+    for (i, sum) in sums.iter_mut().enumerate() {
+        *sum = left(i) + center(i) + right(i);
+    }
+}
 
-        unsafe {
-            *rect_sum_ptr = *(int_img_ptr
-                .offset(((self.rect_height - 1) * self.width + self.rect_width - 1) as isize));
-            math::vector_sub(
-                int_img_ptr
-                    .offset(((self.rect_height - 1) * self.width + self.rect_width) as isize),
-                int_img_ptr.offset(((self.rect_height - 1) * self.width) as isize),
-                rect_sum_ptr.offset(1),
-                width,
-            );
+/// Compute a row of features, given the sums of the rectangles in each of their three rows.
+fn compute_features(top: &[u16], middle: &[u16], bottom: &[u16], values: &mut [u8]) {
+    let n = values.len();
+    let columns = |sums| [0, 1, 2].map(|i| &<[u16]>::split_at(sums, i * RECT_SIZE).1[..n]);
+    let [t0, t1, t2] = columns(top);
+    let [m0, center, m2] = columns(middle);
+    let [b0, b1, b2] = columns(bottom);
 
-            for i in 1..(height + 1) {
-                let top_left = int_img_ptr.offset(((i - 1) * self.width) as isize);
-                let top_right = top_left.offset((self.rect_width - 1) as isize);
-                let bottom_left = top_left.offset((self.rect_height * self.width) as isize);
-                let bottom_right = bottom_left.offset((self.rect_width - 1) as isize);
+    for (i, value) in values.iter_mut().enumerate() {
+        let bit = |sums: &[u16], shift: u32| u8::from(center[i] >= sums[i]) << shift;
+        *value = bit(t0, 7)
+            | bit(t1, 6)
+            | bit(t2, 5)
+            | bit(m0, 4)
+            | bit(m2, 3)
+            | bit(b0, 2)
+            | bit(b1, 1)
+            | bit(b2, 0);
+    }
+}
 
-                let mut dest = rect_sum_ptr.offset((i * self.width) as isize);
-                *dest = *bottom_right - *top_right;
-                dest = dest.offset(1);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-                math::vector_sub(bottom_right.offset(1), top_right.offset(1), dest, width);
-                math::vector_sub(dest, bottom_left, dest, width);
-                math::vector_add(dest, top_left, dest, width);
-            }
-        }
+    /// Straightforward implementation of the definition.
+    fn feature(image: &ImageData<'_>, x: usize, y: usize) -> u8 {
+        let sum = |col: usize, row: usize| -> u32 {
+            (0..9)
+                .map(|i| {
+                    let (x, y) = (x + 3 * col + i % 3, y + 3 * row + i / 3);
+                    u32::from(image.data()[y * image.width() as usize + x])
+                })
+                .sum()
+        };
+        [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (0, 1),
+            (2, 1),
+            (0, 2),
+            (1, 2),
+            (2, 2),
+        ]
+        .iter()
+        .fold(0, |bits, &(col, row)| {
+            bits << 1 | u8::from(sum(1, 1) >= sum(col, row))
+        })
     }
 
-    fn compute_feature_map(&mut self) {
-        let width = self.width - self.rect_width * self.num_rect;
-        let height = self.height - self.rect_height * self.num_rect;
-        let offset = self.width * self.rect_height;
+    #[test]
+    fn features_match_their_definition() {
+        let mut map = LabBoostedFeatureMap::new();
+        // Reuse the map, to test that it does not matter what is left from the previous image.
+        for (width, height) in [(50, 40), (9, 9), (23, 10), (9, 31), (64, 64)] {
+            let pixels: Vec<u8> = (0..width * height)
+                .map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+                .collect();
+            let image = ImageData::new(&pixels, width, height);
+            map.compute(&image);
 
-        let feat_map_ptr = self.feat_map.as_mut_ptr();
-
-        unsafe {
-            for r in 0..(height + 1) {
-                for c in 0..(width + 1) {
-                    let dest = feat_map_ptr.offset((r * self.width + c) as isize);
-                    *dest = 0;
-
-                    let white_rect_sum = self.rect_sum
-                        [((r + self.rect_height) * self.width + c + self.rect_width) as usize];
-
-                    let mut black_rect_idx = r * self.width + c;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x80
-                    };
-
-                    black_rect_idx += self.rect_width;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x40
-                    };
-                    black_rect_idx += self.rect_width;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x20
-                    };
-
-                    black_rect_idx += offset;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x08
-                    };
-                    black_rect_idx += offset;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x01
-                    };
-
-                    black_rect_idx -= self.rect_width;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x02
-                    };
-                    black_rect_idx -= self.rect_width;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x04
-                    };
-
-                    black_rect_idx -= offset;
-                    if white_rect_sum >= self.rect_sum[black_rect_idx as usize] {
-                        *dest |= 0x10
-                    };
+            let width = width as usize;
+            for y in 0..=height as usize - 9 {
+                for x in 0..=width - 9 {
+                    assert_eq!(map.row(y)[x], feature(&image, x, y));
                 }
             }
         }

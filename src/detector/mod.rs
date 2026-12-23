@@ -16,524 +16,530 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-use std::cmp::Ordering::*;
-use std::{cmp, ptr};
+use std::iter;
 
-use crate::classifier::{Classifier, Score, SurfMlpBuffers};
-use crate::common::{resize_image, FaceInfo, ImageData, ImagePyramid, Rectangle, Seq};
-use crate::feat::FeatureMap;
-use crate::feat::LabBoostedFeatureMap;
-use crate::feat::SurfMlpFeatureMap;
-use crate::model::Model;
 use crate::Detector;
+use crate::classifier::{LabBoostedClassifier, SurfMlpBuffers, SurfMlpClassifier};
+use crate::common::{FaceInfo, ImageData, Rectangle, Resizer, View, WINDOW_SIZE, map_with};
+use crate::feat::LabBoostedFeatureMap;
+use crate::model::Model;
 
-const FUST_MIN_WINDOW_SIZE: u32 = 20;
+const MIN_FACE_SIZE: u32 = 20;
+
+/// The number of rows of windows, and that of individual windows, that are worth involving another thread for.
+/// Both take in the order of 50 to 100 microseconds.
+const ROWS_PER_BLOCK: usize = 8;
+const MIN_WINDOWS_PER_THREAD: usize = 16;
+
+pub struct FuStDetector {
+    model: Model,
+    slide_wnd_step_x: u32,
+    slide_wnd_step_y: u32,
+    min_face_size: u32,
+    max_face_size: u32,
+    cls_thresh: f64,
+    image_pyramid_scale_factor: f32,
+}
+
+impl FuStDetector {
+    pub fn new(model: Model) -> Self {
+        FuStDetector {
+            model,
+            slide_wnd_step_x: 4,
+            slide_wnd_step_y: 4,
+            min_face_size: MIN_FACE_SIZE,
+            max_face_size: 0,
+            cls_thresh: 3.85,
+            image_pyramid_scale_factor: 0.8,
+        }
+    }
+}
 
 impl Detector for FuStDetector {
-    fn detect(&mut self, image: &ImageData) -> Vec<FaceInfo> {
-        if !is_legal_image(image) {
-            panic!("Illegal image: {:?}", image);
-        }
+    fn detect(&self, image: &ImageData<'_>) -> Vec<FaceInfo> {
+        assert!(
+            image.width() > 0 && image.height() > 0,
+            "Illegal image size: {}x{}",
+            image.width(),
+            image.height()
+        );
 
-        let mut min_img_size = cmp::min(image.height(), image.width());
+        let mut max_face_size = image.height().min(image.width());
         if self.max_face_size > 0 {
-            min_img_size = cmp::min(self.max_face_size as u32, min_img_size);
+            max_face_size = max_face_size.min(self.max_face_size);
         }
+        let min_scale = WINDOW_SIZE as f32 / max_face_size as f32;
+        // The original implementation enlarges the image to find faces that are smaller than the window,
+        // at a cost that is proportional to the increase in the number of pixels.
+        let max_scale = (WINDOW_SIZE as f32 / self.min_face_size as f32).min(1.0);
+        let scales: Vec<f32> = iter::successors(Some(max_scale), |scale| {
+            Some(scale * self.image_pyramid_scale_factor)
+        })
+        .take_while(|&scale| scale >= min_scale)
+        .collect();
 
-        const K_WND_SIZE: f32 = 40.0;
-
-        let mut image_pyramid = ImagePyramid::new();
-        image_pyramid.set_image_1x(image.data(), image.width(), image.height());
-        // TODO: uncomment (expect perf hit)
-        //        image_pyramid.set_max_scale(K_WND_SIZE / self.min_face_size as f32);
-        image_pyramid.set_min_scale(K_WND_SIZE / min_img_size as f32);
-        image_pyramid.set_scale_step(self.image_pyramid_scale_factor);
-        self.set_window_size(K_WND_SIZE as u32);
-
-        self.detect_impl(&mut image_pyramid)
-            .into_iter()
-            .filter(|x| x.score() >= self.cls_thresh)
-            .collect()
+        let mut faces = self.detect_impl(image, &scales);
+        faces.retain(|face| face.score() >= self.cls_thresh);
+        faces
     }
 
     fn set_window_size(&mut self, wnd_size: u32) {
-        if wnd_size < FUST_MIN_WINDOW_SIZE {
-            panic!("Illegal window size: {}", wnd_size);
-        }
-        self.wnd_size = wnd_size;
+        assert!(wnd_size >= MIN_FACE_SIZE, "Illegal window size: {wnd_size}");
     }
 
     fn set_slide_window_step(&mut self, step_x: u32, step_y: u32) {
-        if step_x <= 0 {
-            panic!("Illegal horizontal step: {}", step_x);
-        }
-        if step_y <= 0 {
-            panic!("Illegal vertical step: {}", step_y);
-        }
+        assert!(step_x > 0, "Illegal horizontal step: {step_x}");
+        assert!(step_y > 0, "Illegal vertical step: {step_y}");
         self.slide_wnd_step_x = step_x;
         self.slide_wnd_step_y = step_y;
     }
 
     fn set_min_face_size(&mut self, min_face_size: u32) {
-        if min_face_size < FUST_MIN_WINDOW_SIZE {
-            panic!("Illegal min face size: {}", min_face_size);
-        }
-        self.min_face_size = min_face_size as i32;
+        assert!(
+            min_face_size >= MIN_FACE_SIZE,
+            "Illegal min face size: {min_face_size}"
+        );
+        self.min_face_size = min_face_size;
     }
 
     #[inline]
     fn set_max_face_size(&mut self, max_face_size: u32) {
-        self.max_face_size = max_face_size as i32;
+        self.max_face_size = max_face_size;
     }
 
     fn set_pyramid_scale_factor(&mut self, scale_factor: f32) {
-        if !(0.01..=0.99).contains(&scale_factor) {
-            panic!("Illegal scale factor: {}", scale_factor);
-        }
+        assert!(
+            (0.01..=0.99).contains(&scale_factor),
+            "Illegal scale factor: {scale_factor}"
+        );
         self.image_pyramid_scale_factor = scale_factor;
     }
 
     fn set_score_thresh(&mut self, thresh: f64) {
-        if thresh <= 0.0 {
-            panic!("Illegal threshold: {}", thresh);
-        }
+        assert!(thresh > 0.0, "Illegal threshold: {thresh}");
         self.cls_thresh = thresh;
     }
 }
 
-#[inline]
-fn is_legal_image(image: &ImageData) -> bool {
-    image.num_channels() == 1 && image.width() > 0 && image.height() > 0
-}
-
-pub struct FuStDetector {
-    feature_maps: FeatureMaps,
-    model: Model,
-    wnd_data_buf: Vec<u8>,
-    wnd_data: Vec<u8>,
-    wnd_size: u32,
-    slide_wnd_step_x: u32,
-    slide_wnd_step_y: u32,
-    min_face_size: i32,
-    max_face_size: i32,
-    cls_thresh: f64,
-    image_pyramid_scale_factor: f32,
-}
-
-struct FeatureMaps {
-    lab_boosted: LabBoostedFeatureMap,
-    surf_mlp: SurfMlpFeatureMap,
-    surf_buf: SurfMlpBuffers,
-}
-
 impl FuStDetector {
-    pub fn new(model: Model) -> Self {
-        let wnd_size = 40;
-        let slide_wnd_step_x = 4;
-        let slide_wnd_step_y = 4;
+    fn detect_impl(&self, image: &ImageData<'_>, scales: &[f32]) -> Vec<FaceInfo> {
+        let funnel = self.model.funnel();
+        let mut candidates = self.scan_image(&funnel.first, image, scales);
 
-        FuStDetector {
-            feature_maps: FeatureMaps {
-                lab_boosted: LabBoostedFeatureMap::new(),
-                surf_mlp: SurfMlpFeatureMap::new(),
-                surf_buf: SurfMlpBuffers::new(),
-            },
-            model,
-            wnd_data_buf: vec![0; (wnd_size * wnd_size) as usize],
-            wnd_data: vec![0; (wnd_size * wnd_size) as usize],
-            wnd_size,
-            slide_wnd_step_x,
-            slide_wnd_step_y,
-            min_face_size: 20,
-            max_face_size: -1,
-            cls_thresh: 3.85,
-            image_pyramid_scale_factor: 0.8,
-        }
-    }
-
-    fn feature_map_for_classifier<'a>(
-        classifier: &Classifier,
-        maps: &'a mut FeatureMaps,
-    ) -> &'a mut dyn FeatureMap {
-        match classifier {
-            Classifier::LabBoosted(_) => &mut maps.lab_boosted,
-            Classifier::SurfMlp(_) => &mut maps.surf_mlp,
-        }
-    }
-
-    fn classify_with_classifier(
-        classifier: &Classifier,
-        output: Option<&mut Vec<f32>>,
-        maps: &mut FeatureMaps,
-        roi: Rectangle,
-    ) -> Score {
-        match classifier {
-            Classifier::SurfMlp(c) => {
-                c.classify(output, &mut maps.surf_buf, &mut maps.surf_mlp, roi)
-            }
-            Classifier::LabBoosted(c) => c.classify(&maps.lab_boosted, roi),
-        }
-    }
-
-    fn get_window_data(&mut self, img: &ImageData, wnd: &mut Rectangle) {
-        let roi = wnd;
-
-        let roi_width = roi.width() as i32;
-        let roi_height = roi.height() as i32;
-        let img_width = img.width() as i32;
-        let img_height = img.height() as i32;
-
-        let pad_right = cmp::max(roi.x() + roi_width - img_width, 0);
-        let pad_left = if roi.x() >= 0 {
-            0
-        } else {
-            let t = roi.x();
-            roi.set_x(0);
-            -t
-        };
-        let pad_bottom = cmp::max(roi.y() + roi_height - img_height, 0);
-        let pad_top = if roi.y() >= 0 {
-            0
-        } else {
-            let t = roi.y();
-            roi.set_y(0);
-            -t
-        };
-
-        self.wnd_data_buf
-            .resize((roi_width * roi_height) as usize, 0);
-        let mut src;
-        unsafe {
-            src = img
-                .data()
-                .as_ptr()
-                .offset((roi.y() * img_width + roi.x()) as isize);
-        }
-        let mut dest = self.wnd_data_buf.as_mut_ptr();
-        let len = roi_width as usize;
-        let len2 = (roi_width - pad_left - pad_right) as usize;
-
-        if pad_top > 0 {
-            unsafe {
-                ptr::write_bytes(dest, 0, len * pad_top as usize);
-                dest = dest.offset((roi_width * pad_top) as isize);
-            }
-        }
-
-        match (pad_left, pad_right) {
-            (0, 0) => {
-                for _y in pad_top..(roi_height - pad_bottom) {
-                    unsafe {
-                        ptr::copy_nonoverlapping(src, dest, len);
-                        src = src.offset(img_width as isize);
-                        dest = dest.offset(roi_width as isize);
-                    }
-                }
-            }
-            (0, _) => {
-                for _y in pad_top..(roi_height - pad_bottom) {
-                    unsafe {
-                        ptr::copy_nonoverlapping(src, dest, len2);
-                        src = src.offset(img_width as isize);
-                        dest = dest.offset(roi_width as isize);
-                        ptr::write_bytes(dest.offset(-pad_right as isize), 0, pad_right as usize);
-                    }
-                }
-            }
-            (_, 0) => {
-                for _y in pad_top..(roi_height - pad_bottom) {
-                    unsafe {
-                        ptr::write_bytes(dest, 0, pad_left as usize);
-                        ptr::copy_nonoverlapping(src, dest.offset(pad_left as isize), len2);
-                        src = src.offset(img_width as isize);
-                        dest = dest.offset(roi_width as isize);
-                    }
-                }
-            }
-            (_, _) => {
-                for _y in pad_top..(roi_height - pad_bottom) {
-                    unsafe {
-                        ptr::write_bytes(dest, 0, pad_left as usize);
-                        ptr::copy_nonoverlapping(src, dest.offset(pad_left as isize), len2);
-                        src = src.offset(img_width as isize);
-                        dest = dest.offset(roi_width as isize);
-                        ptr::write_bytes(dest.offset(-pad_right as isize), 0, pad_right as usize);
-                    }
-                }
-            }
-        }
-
-        if pad_bottom > 0 {
-            unsafe {
-                ptr::write_bytes(dest, 0, len * pad_bottom as usize);
-            }
-        }
-
-        let src_img = ImageData::new(&self.wnd_data_buf, roi.width(), roi.height());
-        resize_image(&src_img, &mut self.wnd_data, self.wnd_size, self.wnd_size);
-    }
-
-    fn detect_impl(&mut self, image: &mut ImagePyramid) -> Vec<FaceInfo> {
-        let first_hierarchy_size = self.model.get_hierarchy_size(0) as usize;
-        let mut proposals = vec![Vec::new(); first_hierarchy_size];
-        let mut proposals_nms = vec![Vec::new(); first_hierarchy_size];
-
-        while let Some((image_scaled, scale_factor)) = image.get_next_scale_image() {
-            Self::feature_map_for_classifier(
-                &self.model.get_classifiers()[0],
-                &mut self.feature_maps,
-            )
-            .compute(&image_scaled);
-
-            let step_x = self.slide_wnd_step_x;
-            let step_y = self.slide_wnd_step_y;
-            let max_x = image_scaled.width() - self.wnd_size;
-            let max_y = image_scaled.height() - self.wnd_size;
-
-            for y in Seq::new(0, move |n| n + step_y).take_while(move |n| *n <= max_y) {
-                for x in Seq::new(0, move |n| n + step_x).take_while(move |n| *n <= max_x) {
-                    let rect = Rectangle::new(x as i32, y as i32, self.wnd_size, self.wnd_size);
-                    Self::feature_map_for_classifier(
-                        &self.model.get_classifiers()[0],
-                        &mut self.feature_maps,
-                    );
-
-                    for (classifier, proposal) in self
-                        .model
-                        .get_classifiers()
+        for (i, hierarchy) in funnel.rest.iter().enumerate() {
+            let is_last_hierarchy = i == funnel.rest.len() - 1;
+            candidates = hierarchy
+                .iter()
+                .map(|cascade| {
+                    let mut faces: Vec<FaceInfo> = cascade
+                        .sources
                         .iter()
-                        .zip(proposals.iter_mut())
-                        .take(first_hierarchy_size)
-                    {
-                        let score = Self::classify_with_classifier(
-                            classifier,
-                            None,
-                            &mut self.feature_maps,
-                            rect,
-                        );
-                        if score.is_positive() {
-                            let mut wnd_info = FaceInfo::new();
-                            let bbox = wnd_info.bbox_mut();
-                            bbox.set_x((x as f32 / scale_factor + 0.5) as i32);
-                            bbox.set_y((y as f32 / scale_factor + 0.5) as i32);
-                            let width = (self.wnd_size as f32 / scale_factor + 0.5) as u32;
-                            bbox.set_width(width);
-                            bbox.set_height(width);
-                            wnd_info.set_score(f64::from(score.score()));
-                            proposal.push(wnd_info);
+                        .flat_map(|&source| candidates[source].iter().copied())
+                        .collect();
+                    for (k, stage) in cascade.stages.iter().enumerate() {
+                        faces = map_with(
+                            &faces,
+                            MIN_WINDOWS_PER_THREAD,
+                            WindowClassifier::new,
+                            |classifier, face| classifier.refine(stage, face, image),
+                        )
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                        if k < cascade.stages.len() - 1 {
+                            faces = non_maximum_suppression(faces, 0.8);
+                        } else if is_last_hierarchy {
+                            faces = non_maximum_suppression(faces, 0.3);
                         }
                     }
-                }
-            }
+                    faces
+                })
+                .collect();
         }
+        candidates.swap_remove(0)
+    }
 
-        for i in 0..first_hierarchy_size {
-            non_maximum_suppression(&mut proposals[i], &mut proposals_nms[i], 0.8);
-            proposals[i].clear();
-        }
-
-        let image1x = image.get_image_1x();
-        let mut mlp_predicts: Vec<f32> = vec![0.0; 4];
-
-        let mut cls_idx = first_hierarchy_size;
-        let mut model_idx = first_hierarchy_size;
-        let mut buf_idx: Vec<i32> = Vec::new();
-
-        for i in 1..self.model.get_hierarchy_count() {
-            let hierarchy_size_i = self.model.get_hierarchy_size(i) as usize;
-            if buf_idx.len() < hierarchy_size_i {
-                buf_idx.resize(hierarchy_size_i, 0);
-            }
-
-            for r in buf_idx.iter_mut().take(hierarchy_size_i) {
-                {
-                    let wnd_src = self.model.get_wnd_src(cls_idx);
-                    *r = wnd_src[0];
-                    let num_wnd_src = wnd_src.len();
-                    let r = *r as usize;
-                    proposals[r].clear();
-
-                    for k in wnd_src.iter().take(num_wnd_src) {
-                        for item in &proposals_nms[*k as usize] {
-                            let last_index = proposals[r].len();
-                            proposals[r].insert(last_index, item.clone());
-                        }
-                    }
-                }
-                let r = *r as usize;
-
-                let k_max = self.model.get_num_stage(cls_idx);
-                for k in 0..k_max {
-                    let mut bbox_id = 0;
-                    {
-                        let num_wnd = proposals[r].len();
-                        let bboxes = &mut proposals[r];
-
-                        for m in 0..num_wnd {
-                            if bboxes[m].bbox().x() + bboxes[m].bbox().width() as i32 <= 0
-                                || bboxes[m].bbox().y() + bboxes[m].bbox().height() as i32 <= 0
-                            {
-                                continue;
-                            }
-
-                            self.get_window_data(&image1x, bboxes[m].bbox_mut());
-                            let img_temp =
-                                ImageData::new(&self.wnd_data, self.wnd_size, self.wnd_size);
-                            let classifier = &self.model.get_classifiers()[model_idx];
-                            Self::feature_map_for_classifier(classifier, &mut self.feature_maps)
-                                .compute(&img_temp);
-                            let rect = Rectangle::new(0, 0, self.wnd_size, self.wnd_size);
-
-                            let new_score = Self::classify_with_classifier(
-                                classifier,
-                                Some(&mut mlp_predicts),
-                                &mut self.feature_maps,
-                                rect,
-                            );
-                            if new_score.is_positive() {
-                                let x = bboxes[m].bbox().x() as f32;
-                                let y = bboxes[m].bbox().y() as f32;
-                                let w = bboxes[m].bbox().width() as f32;
-                                let h = bboxes[m].bbox().height() as f32;
-
-                                let bbox_w = ((mlp_predicts[3] * 2.0 - 1.0) * w + w + 0.5).floor();
-                                bboxes[bbox_id].bbox_mut().set_width(bbox_w as u32);
-                                bboxes[bbox_id].bbox_mut().set_height(bbox_w as u32);
-
-                                bboxes[bbox_id].bbox_mut().set_x(
-                                    ((mlp_predicts[1] * 2.0 - 1.0) * w
-                                        + x
-                                        + (w - bbox_w) * 0.5
-                                        + 0.5)
-                                        .floor() as i32,
-                                );
-
-                                bboxes[bbox_id].bbox_mut().set_y(
-                                    ((mlp_predicts[2] * 2.0 - 1.0) * h
-                                        + y
-                                        + (h - bbox_w) * 0.5
-                                        + 0.5)
-                                        .floor() as i32,
-                                );
-
-                                bboxes[bbox_id].set_score(f64::from(new_score.score()));
-
-                                bbox_id += 1;
-                            }
-                        }
-                    }
-
-                    proposals[r].truncate(bbox_id);
-
-                    if k < (k_max - 1) {
-                        non_maximum_suppression(&mut proposals[r], &mut proposals_nms[r], 0.8);
-                        proposals[r] = proposals_nms[r].clone();
-                    } else if i == (self.model.get_hierarchy_count() - 1) {
-                        non_maximum_suppression(&mut proposals[r], &mut proposals_nms[r], 0.3);
-                        proposals[r] = proposals_nms[r].clone();
-                    }
-
-                    model_idx += 1;
-                }
-
-                cls_idx += 1;
-            }
-
-            for j in 0..hierarchy_size_i {
-                proposals_nms[j] = proposals[buf_idx[j] as usize].clone();
-            }
-        }
-
-        proposals_nms[0].clone()
+    /// Apply the classifiers of the first hierarchy to all windows, at all scales.
+    /// Returns the windows selected by each of the classifiers.
+    fn scan_image(
+        &self,
+        classifiers: &[LabBoostedClassifier],
+        image: &ImageData<'_>,
+        scales: &[f32],
+    ) -> Vec<Vec<FaceInfo>> {
+        let step = (
+            self.slide_wnd_step_x as usize,
+            self.slide_wnd_step_y as usize,
+        );
+        let candidates = map_with(scales, 1, LabScanner::new, |scanner, &scale| {
+            scanner.scan(classifiers, image, scale, step)
+        });
+        let candidates = concat_each(classifiers.len(), candidates);
+        map_with(
+            &candidates,
+            1,
+            || (),
+            |_, candidates| non_maximum_suppression(candidates.clone(), 0.8),
+        )
     }
 }
 
-fn non_maximum_suppression(
-    bboxes: &mut Vec<FaceInfo>,
-    bboxes_nms: &mut Vec<FaceInfo>,
-    iou_thresh: f32,
-) {
-    bboxes_nms.clear();
-    bboxes.sort_by(|x, y| {
-        let x_score = x.score();
-        let y_score = y.score();
-        if x_score > y_score {
-            // x goes before y
-            Less
-        } else if x_score < y_score {
-            Greater
-        } else {
-            Equal
+/// Concatenate the first lists of all parts, the second ones, etc.
+fn concat_each<T>(num_lists: usize, parts: Vec<Vec<Vec<T>>>) -> Vec<Vec<T>> {
+    let mut lists: Vec<Vec<T>> = iter::repeat_with(Vec::new).take(num_lists).collect();
+    for part in parts {
+        for (list, mut items) in lists.iter_mut().zip(part) {
+            list.append(&mut items);
         }
-    });
+    }
+    lists
+}
 
-    let mut select_idx = 0;
-    let mut mask_merged = vec![false; bboxes.len()];
+/// Applies the fast classifiers of the first hierarchy to all windows in an image.
+struct LabScanner {
+    resizer: Resizer,
+    scaled: Vec<u8>,
+    feature_map: LabBoostedFeatureMap,
+}
 
-    loop {
-        while select_idx < bboxes.len() && mask_merged[select_idx] {
-            select_idx += 1;
+impl LabScanner {
+    fn new() -> Self {
+        LabScanner {
+            resizer: Resizer::default(),
+            scaled: Vec::new(),
+            feature_map: LabBoostedFeatureMap::new(),
+        }
+    }
+
+    /// Scale the image, and find the windows that are selected by each of the classifiers.
+    fn scan(
+        &mut self,
+        classifiers: &[LabBoostedClassifier],
+        image: &ImageData<'_>,
+        scale: f32,
+        (step_x, step_y): (usize, usize),
+    ) -> Vec<Vec<FaceInfo>> {
+        let width = (image.width() as f32 * scale) as usize;
+        let height = (image.height() as f32 * scale) as usize;
+        // Rounding may have made the image slightly smaller than the window.
+        let (Some(max_x), Some(max_y)) = (
+            width.checked_sub(WINDOW_SIZE),
+            height.checked_sub(WINDOW_SIZE),
+        ) else {
+            return Vec::new();
+        };
+
+        self.scaled.resize(width * height, 0);
+        self.resizer
+            .resize(View::from(image), &mut self.scaled, width);
+        let image = ImageData::new(&self.scaled, width as u32, height as u32);
+        self.feature_map.compute(&image);
+        let feature_map = &self.feature_map;
+
+        let size = (WINDOW_SIZE as f32 / scale + 0.5) as u32;
+        let rows: Vec<usize> = (0..=max_y).step_by(step_y).collect();
+        let blocks: Vec<&[usize]> = rows.chunks(ROWS_PER_BLOCK).collect();
+        let candidates = map_with(&blocks, 1, Vec::new, |selected, rows| {
+            let mut candidates = vec![Vec::new(); classifiers.len()];
+            for &y in *rows {
+                for (classifier, candidates) in classifiers.iter().zip(&mut candidates) {
+                    let windows = (0..=max_x).step_by(step_x);
+                    classifier.classify_row(&image, feature_map, windows, y, selected);
+                    candidates.extend(selected.iter().map(|&(x, score)| {
+                        let bbox = Rectangle::new(
+                            (x as f32 / scale + 0.5) as i32,
+                            (y as f32 / scale + 0.5) as i32,
+                            size,
+                            size,
+                        );
+                        FaceInfo::with(bbox, f64::from(score))
+                    }));
+                }
+            }
+            candidates
+        });
+        concat_each(classifiers.len(), candidates)
+    }
+}
+
+/// Applies the slow but accurate classifiers to individual windows.
+struct WindowClassifier {
+    resizer: Resizer,
+    padded: Vec<u8>,
+    window: [[u8; WINDOW_SIZE]; WINDOW_SIZE],
+    buffers: SurfMlpBuffers,
+}
+
+impl WindowClassifier {
+    fn new() -> Self {
+        WindowClassifier {
+            resizer: Resizer::default(),
+            padded: Vec::new(),
+            window: [[0; WINDOW_SIZE]; WINDOW_SIZE],
+            buffers: SurfMlpBuffers::new(),
+        }
+    }
+
+    /// Classify the part of an image that may contain a face.
+    /// Returns the face with an improved position, size and score, or `None` if it is not a face.
+    fn refine(
+        &mut self,
+        classifier: &SurfMlpClassifier,
+        face: &FaceInfo,
+        image: &ImageData<'_>,
+    ) -> Option<FaceInfo> {
+        self.extract_window(image, face.bbox())?;
+        let prediction = classifier.classify(&self.window, &mut self.buffers)?;
+
+        let bbox = face.bbox();
+        let (x, y) = (bbox.x() as f32, bbox.y() as f32);
+        let (w, h) = (bbox.width() as f32, bbox.height() as f32);
+        let size = ((prediction.size * 2.0 - 1.0) * w + w + 0.5).floor();
+        // Like the original implementation, this rounds negative coordinates towards zero.
+        let bbox = Rectangle::new(
+            ((prediction.x * 2.0 - 1.0) * w + x + (w - size) * 0.5 + 0.5) as i32,
+            ((prediction.y * 2.0 - 1.0) * h + y + (h - size) * 0.5 + 0.5) as i32,
+            size as u32,
+            size as u32,
+        );
+        Some(FaceInfo::with(bbox, f64::from(prediction.score)))
+    }
+
+    /// Scale a part of the image to the size of a window. Anything outside of the image is black.
+    /// Returns `None` if it is entirely outside of the image, or too small to be scaled.
+    fn extract_window(&mut self, image: &ImageData<'_>, bbox: &Rectangle) -> Option<()> {
+        let (width, height) = (bbox.width() as usize, bbox.height() as usize);
+        if width < 2 || height < 2 {
+            return None;
+        }
+        let columns = Overlap::new(bbox.x(), width, image.width() as usize)?;
+        let rows = Overlap::new(bbox.y(), height, image.height() as usize)?;
+
+        let window = self.window.as_flattened_mut();
+        if columns.len == width && rows.len == height {
+            let view = View::new(image, columns.start, rows.start, width, height);
+            self.resizer.resize(view, window, WINDOW_SIZE);
+            return Some(());
         }
 
-        if select_idx == bboxes.len() {
-            break;
-        }
-
-        bboxes_nms.push(bboxes[select_idx].clone());
-        mask_merged[select_idx] = true;
-
-        let mut score;
+        self.padded.clear();
+        self.padded.resize(width * height, 0);
+        for (dest, src) in self
+            .padded
+            .chunks_exact_mut(width)
+            .skip(rows.padding)
+            .zip(
+                image
+                    .data()
+                    .chunks_exact(image.width() as usize)
+                    .skip(rows.start),
+            )
+            .take(rows.len)
         {
-            score = bboxes_nms.last().unwrap().score();
+            dest[columns.padding..][..columns.len]
+                .copy_from_slice(&src[columns.start..][..columns.len]);
         }
+        let padded = ImageData::new(&self.padded, bbox.width(), bbox.height());
+        self.resizer
+            .resize(View::from(&padded), window, WINDOW_SIZE);
+        Some(())
+    }
+}
 
-        let area1;
-        let x1;
-        let y1;
-        let x2;
-        let y2;
-        {
-            area1 = (bboxes[select_idx].bbox().width() * bboxes[select_idx].bbox().height()) as f32;
-            x1 = bboxes[select_idx].bbox().x();
-            y1 = bboxes[select_idx].bbox().y();
-            x2 = bboxes[select_idx].bbox().x() + bboxes[select_idx].bbox().width() as i32 - 1;
-            y2 = bboxes[select_idx].bbox().y() + bboxes[select_idx].bbox().height() as i32 - 1;
+/// The part of a range of pixels that is inside of the image, in one dimension.
+#[derive(Debug, PartialEq)]
+struct Overlap {
+    /// Where it starts in the image.
+    start: usize,
+    len: usize,
+    /// The number of pixels before the start of the image.
+    padding: usize,
+}
+
+impl Overlap {
+    /// Returns `None` if there is no overlap.
+    fn new(position: i32, len: usize, image_len: usize) -> Option<Self> {
+        let start = usize::try_from(position).unwrap_or(0);
+        let padding = usize::try_from(-i64::from(position)).unwrap_or(0);
+        let len = len.checked_sub(padding)?.min(image_len.checked_sub(start)?);
+        (len > 0).then_some(Overlap {
+            start,
+            len,
+            padding,
+        })
+    }
+}
+
+/// Merge overlapping faces into the one with the highest score, which is increased by the scores of the others.
+/// The result is sorted by the original scores, from high to low.
+fn non_maximum_suppression(mut faces: Vec<FaceInfo>, iou_thresh: f32) -> Vec<FaceInfo> {
+    faces.sort_by(|a, b| b.score().total_cmp(&a.score()));
+
+    // Vertical positions, to quickly find the faces that may overlap.
+    let mut positions: Vec<(i32, usize)> =
+        faces.iter().map(|face| face.bbox().y()).zip(0..).collect();
+    positions.sort_unstable();
+
+    let mut is_merged = vec![false; faces.len()];
+    let mut merged = Vec::new();
+    for selected in 0..faces.len() {
+        if is_merged[selected] {
+            continue;
         }
+        let bbox = *faces[selected].bbox();
 
-        select_idx += 1;
+        // The intersection over union of two rectangles is at most the height of their intersection divided by the
+        // height of the tallest one. So for the threshold to be exceeded, the height of the other rectangle has to be
+        // less than `height / thresh`. Of that height, less than a fraction `1 - thresh` can stick out.
+        let reach = (bbox.height() as f32 * (1.0 - iou_thresh) / iou_thresh) as i32 + 1;
+        let start = positions.partition_point(|&(y, _)| y < bbox.y().saturating_sub(reach));
+        let nearby = positions[start..]
+            .iter()
+            .take_while(|&&(y, _)| y <= bbox.y().saturating_add(reach));
 
-        for i in select_idx..bboxes.len() {
-            if mask_merged[i] {
-                continue;
-            }
+        merged.clear();
+        merged.extend(nearby.map(|&(_, i)| i).filter(|&i| {
+            i > selected
+                && !is_merged[i]
+                && intersection_over_union(&bbox, faces[i].bbox()) > iou_thresh
+        }));
+        // The order in which scores are added up may affect the last digits of the outcome.
+        merged.sort_unstable();
+        let mut score = faces[selected].score();
+        for &i in &merged {
+            is_merged[i] = true;
+            score += faces[i].score();
+        }
+        faces[selected].set_score(score);
+    }
 
-            let x = cmp::max(x1, bboxes[i].bbox().x());
-            let y = cmp::max(y1, bboxes[i].bbox().y());
-            let w = cmp::min(
-                x2,
-                bboxes[i].bbox().x() + bboxes[i].bbox().width() as i32 - 1,
-            ) - x
-                + 1;
-            let h = cmp::min(
-                y2,
-                bboxes[i].bbox().y() + bboxes[i].bbox().height() as i32 - 1,
-            ) - y
-                + 1;
+    let mut is_merged = is_merged.into_iter();
+    faces.retain(|_| is_merged.next() == Some(false));
+    faces
+}
 
-            if w <= 0 || h <= 0 {
-                continue;
-            }
+fn intersection_over_union(a: &Rectangle, b: &Rectangle) -> f32 {
+    let right = |r: &Rectangle| r.x() + r.width() as i32;
+    let bottom = |r: &Rectangle| r.y() + r.height() as i32;
+    let width = right(a).min(right(b)) - a.x().max(b.x());
+    let height = bottom(a).min(bottom(b)) - a.y().max(b.y());
+    if width <= 0 || height <= 0 {
+        return 0.0;
+    }
 
-            let area2 = (bboxes[i].bbox().width() * bboxes[i].bbox().height()) as f32;
-            let area_intersect = (w * h) as f32;
-            let area_union = area1 + area2 - area_intersect;
-            if area_intersect / area_union > iou_thresh {
-                mask_merged[i] = true;
-                let bbox_i_score = bboxes[i].score();
-                score += bbox_i_score;
+    let area = |r: &Rectangle| (u64::from(r.width()) * u64::from(r.height())) as f32;
+    let intersection = (i64::from(width) * i64::from(height)) as f32;
+    intersection / (area(a) + area(b) - intersection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_of_a_range_with_the_image() {
+        let overlap =
+            |position, len| Overlap::new(position, len, 100).map(|o| (o.start, o.len, o.padding));
+        assert_eq!(overlap(10, 20), Some((10, 20, 0)));
+        assert_eq!(overlap(0, 100), Some((0, 100, 0)));
+        assert_eq!(overlap(-5, 20), Some((0, 15, 5)));
+        assert_eq!(overlap(90, 20), Some((90, 10, 0)));
+        assert_eq!(overlap(-5, 200), Some((0, 100, 5)));
+        assert_eq!(overlap(-20, 20), None);
+        assert_eq!(overlap(-30, 20), None);
+        assert_eq!(overlap(100, 20), None);
+        assert_eq!(overlap(i32::MAX, 20), None);
+        assert_eq!(overlap(i32::MIN, 20), None);
+    }
+
+    #[test]
+    fn windows_are_padded_outside_of_the_image() {
+        let mut classifier = WindowClassifier::new();
+        let pixels = [9; 60 * 50];
+        let image = ImageData::new(&pixels, 60, 50);
+        for (x, y) in [
+            (5, 5),
+            (-10, 0),
+            (0, -10),
+            (-3, -7),
+            (40, 0),
+            (0, 30),
+            (35, 25),
+        ] {
+            let bbox = Rectangle::new(x, y, 40, 40);
+            classifier.extract_window(&image, &bbox).unwrap();
+            for (i, &pixel) in classifier.window.as_flattened().iter().enumerate() {
+                let (x, y) = (x + (i % 40) as i32, y + (i / 40) as i32);
+                let is_inside = (0..60).contains(&x) && (0..50).contains(&y);
+                assert_eq!(pixel, if is_inside { 9 } else { 0 }, "({x}, {y})");
             }
         }
+        for bbox in [
+            Rectangle::new(-40, 0, 40, 40),
+            Rectangle::new(0, 50, 40, 40),
+            Rectangle::new(60, 0, 40, 40),
+            Rectangle::new(10, 10, 0, 0),
+            Rectangle::new(10, 10, 1, 1),
+        ] {
+            assert!(classifier.extract_window(&image, &bbox).is_none());
+        }
+    }
 
-        bboxes_nms.last_mut().unwrap().set_score(score);
+    #[test]
+    fn overlapping_faces_are_merged() {
+        let face = |x, y, size, score| FaceInfo::with(Rectangle::new(x, y, size, size), score);
+        let merged = non_maximum_suppression(
+            vec![
+                face(1, 1, 10, 1.0),
+                face(50, 50, 10, 2.0),
+                face(0, 0, 10, 4.0),
+                face(9, 9, 10, 3.0),
+                face(50, 51, 10, 0.5),
+            ],
+            0.5,
+        );
+        let merged: Vec<_> = merged.iter().map(|f| (f.bbox().x(), f.score())).collect();
+        assert_eq!(merged, [(0, 5.0), (9, 3.0), (50, 2.5)]);
+        assert!(non_maximum_suppression(Vec::new(), 0.5).is_empty());
+    }
+
+    #[test]
+    fn faces_are_merged_according_to_the_definition() {
+        let mut state = 1u32;
+        let mut random = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % n
+        };
+        for thresh in [0.3, 0.8] {
+            let faces: Vec<FaceInfo> = (0..1000)
+                .map(|_| {
+                    let (x, y) = (random(100) as i32 - 10, random(100) as i32 - 10);
+                    let (width, height) = (20 + random(20), 20 + random(20));
+                    // There are faces with the same score.
+                    FaceInfo::with(
+                        Rectangle::new(x, y, width, height),
+                        f64::from(random(500)) / 7.0,
+                    )
+                })
+                .collect();
+
+            let mut expected = Vec::new();
+            let mut rest = faces.clone();
+            rest.sort_by(|a, b| b.score().total_cmp(&a.score()));
+            while !rest.is_empty() {
+                let mut best = rest.remove(0);
+                let bbox = *best.bbox();
+                rest.retain(|face| {
+                    let is_merged = intersection_over_union(&bbox, face.bbox()) > thresh;
+                    if is_merged {
+                        best.set_score(best.score() + face.score());
+                    }
+                    !is_merged
+                });
+                expected.push(best);
+            }
+            assert!(expected.len() < faces.len());
+            assert_eq!(non_maximum_suppression(faces, thresh), expected);
+        }
     }
 }

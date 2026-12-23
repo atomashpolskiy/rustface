@@ -1,3 +1,30 @@
+## 0.2.0 (2026-12-23)
+
+Detection is about 5 times faster on a single thread, and about 50 times with the default settings on a CPU with 8 cores.
+
+**Breaking changes**
+* Removed the `math` module.
+* Removed the methods of `Model`, which returned types that were not accessible.
+* Models that are not supported are rejected when loading them. This does not affect the model that is included.
+* `Detector` requires `Send` and `Sync`, and its method `detect` takes `&self`. This only affects your own implementations of it.
+* Requires Rust 1.88.
+
+**Fixes**
+* There is no more unsafe code. Fixes undefined behavior (issues [#45](https://github.com/atomashpolskiy/rustface/issues/45) and [#47](https://github.com/atomashpolskiy/rustface/issues/47)).
+* Faces at the left and top edges of an image were missed, or their position was wrong.
+* `set_min_face_size` had no effect. As a result, code that sets a minimum size of more than 40 finds fewer small faces than before, but is much faster.
+* Invalid models return an error instead of causing a panic or undefined behavior.
+* Fixed integer overflows, that caused panics in debug builds, for large images and ones with a high contrast.
+
+**Improvements**
+* Multiple threads are used in a way that makes detection faster instead of slower (issue [#30](https://github.com/atomashpolskiy/rustface/issues/30)).
+* Uses about 60% (8 threads) to 80% (1 thread) less memory for large images.
+* A `Detector` can be shared between threads, and `detect` no longer requires it to be mutable.
+* Cloning a `Model` no longer copies its data.
+* `load_model` and `create_detector` accept any type of path.
+* `FaceInfo`, `Rectangle` and `ImageData` implement `Copy`, and the first two `PartialEq`.
+* Rayon is the only dependency that is left, and it is optional.
+
 ## 0.1.7 (2021-06-25)
 * Avoid out-of-bounds memory read (issue [#42](https://github.com/atomashpolskiy/rustface/issues/42)) (thanks @mashedcode!)
 

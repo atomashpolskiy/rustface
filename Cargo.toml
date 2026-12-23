@@ -1,7 +1,7 @@
 [package]
 name = "rustface"
 description = "Face detection library, based on the C++ SeetaFace engine."
-version = "0.1.7"
+version = "0.2.0"
 repository = "https://github.com/atomashpolskiy/rustface"
 readme = "README.md"
 keywords = ["face", "detection"]
@@ -9,19 +9,19 @@ categories = ["multimedia::images", "science"]
 authors = ["Andrei Tomashpolskiy <nordmann89@gmail.com>"]
 license = "BSD-2-Clause"
 exclude = [
-    "assets/*",
+    "/.github",
+    "/assets",
+    "/tests",
 ]
-edition = "2021"
+edition = "2024"
+rust-version = "1.88"
 
 [dependencies]
-num = "0.3"
-byteorder = "1.2.6"
-rayon = { version = "1.4.1", optional = true }
+rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]
-image = "0.23"
-imageproc = "0.22.0"
-criterion = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [lib]
 bench = false # workaround for "Unrecognized option: 'save-baseline'"
@@ -32,6 +32,10 @@ harness = false
 
 [profile.release]
 lto = true
+
+# Detection is far too slow without optimizations. Overflow checks stay enabled.
+[profile.dev]
+opt-level = 2
 
 [features]
 default = ["rayon"]

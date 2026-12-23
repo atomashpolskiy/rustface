@@ -20,9 +20,4 @@ mod lab_boosted_featmap;
 mod surf_mlp_featmap;
 
 pub use self::lab_boosted_featmap::LabBoostedFeatureMap;
-pub use self::surf_mlp_featmap::SurfMlpFeatureMap;
-use crate::ImageData;
-
-pub trait FeatureMap {
-    fn compute(&mut self, image: &ImageData);
-}
+pub use self::surf_mlp_featmap::{Rows, SurfFeature, SurfMlpFeatureMap};

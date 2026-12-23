@@ -1,7 +1,4 @@
-
-<h1 align="center">
-    <a href="http://atomashpolskiy.github.io/rustface/">Rustface</a>
-</h1>
+<h1 align="center">Rustface</h1>
 
 <p align="center"><strong>
 <sup>
@@ -10,7 +7,7 @@
 </strong></p>
 
 <p align="center">
-    <img src="https://atomashpolskiy.github.io/static/img/scientists.png" alt="Bt Example">
+    <img src="https://atomashpolskiy.github.io/static/img/scientists.png" alt="Group photo with a rectangle around each face">
     <i>Example of demo program output</i>
 </p>
 
@@ -20,13 +17,13 @@
              alt="crates.io">
     </a>
     <a href="https://docs.rs/rustface">
-            <img src="https://docs.rs/rustface/badge.svg"
-                 alt="docs.rs">
-        </a>
-    <a href="https://travis-ci.com/github/atomashpolskiy/rustface">
-        <img src="https://travis-ci.com/atomashpolskiy/rustface.svg?branch=master"
-             alt="Linux build">
-    </a>    
+        <img src="https://docs.rs/rustface/badge.svg"
+             alt="docs.rs">
+    </a>
+    <a href="https://github.com/atomashpolskiy/rustface/actions/workflows/ci.yml">
+        <img src="https://github.com/atomashpolskiy/rustface/actions/workflows/ci.yml/badge.svg"
+             alt="CI">
+    </a>
     <a href="https://opensource.org/licenses/BSD-2-Clause">
         <img src="https://img.shields.io/badge/license-BSD-blue.svg"
              alt="License">
@@ -43,91 +40,59 @@ SeetaFace Detection is an implementation of Funnel-Structured cascade, which is 
 
 [Read more...](https://github.com/seetaface/SeetaFaceEngine/tree/master/FaceDetection#seetaface-detection)
 
-## Performance
+## Usage
 
-You can run the criterion benchmarks using `cargo bench`.
-
-### Using nightly Rust
-
-The `nightly` branch contains a slightly (~20%) faster version of rustface. This speedup is made possible by using explicit SIMD intrinsics.  If you want to use this branch, you need an older nightly toolchain.
-
-```
-rustup toolchain install nightly-2018-01-15
-rustup default nightly-2018-01-15
+```sh
+cargo add rustface
+cargo add image # or anything else that gives you the pixels of a grayscale image
 ```
 
-Regarding the performance of the `nightly` branch: crude manual benchmarking showed that this nightly Rust version of SeetaFace is _slightly faster_ than the original C++ version. In this particular test the Rust version has been **4% faster on average** than its C++ counterpart. When using multiple threads and enabling LTO (link-time optimization), Rust performance is a tad better (I observe a **8% boost**):
+Download the model: [`seeta_fd_frontal_v1.0.bin`](https://github.com/atomashpolskiy/rustface/blob/master/model/seeta_fd_frontal_v1.0.bin).
 
-```
-Multi-threaded (Rayon threads set to 2)
-LTO enabled
+```rust,no_run
+use rustface::ImageData;
 
-* Rustface *
-samples (ms): 787,789,795,795,787,785,791,799,795,788
-mean (ms): 791.1
-stddev (ms): 4.39
-```
-
-
-
-## Usage example
-
-```rust
-extern crate rustface;
-
-use rustface::{Detector, FaceInfo, ImageData};
-
-fn main() {
-    let mut detector = rustface::create_detector("/path/to/model").unwrap();
-    detector.set_min_face_size(20);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut detector = rustface::create_detector("seeta_fd_frontal_v1.0.bin")?;
     detector.set_score_thresh(2.0);
-    detector.set_pyramid_scale_factor(0.8);
-    detector.set_slide_window_step(4, 4);
-    
-    let mut image = ImageData::new(bytes, width, height);
-    for face in detector.detect(&mut image).into_iter() {
-        // print confidence score and coordinates
-        println!("found face: {:?}", face);
+
+    let image = image::open("photo.jpg")?.to_luma8();
+    let (width, height) = image.dimensions();
+
+    for face in detector.detect(&ImageData::new(&image, width, height)) {
+        println!("score {}, position {:?}", face.score(), face.bbox());
     }
+    Ok(())
 }
 ```
 
-## How to build
+* To embed the model in your program, use `include_bytes!` and `rustface::read_model`.
+* Faces smaller than 40x40 pixels are not detected. Enlarge the image first if you need to find those.
+* If you only need larger faces, `set_min_face_size` makes detection a lot faster.
 
-The project is a library crate and also contains a runnable example for demonstration purposes.
+See the [documentation](https://docs.rs/rustface) for the other settings.
 
-Then just use the standard Cargo `build` command:
+## Demo
 
-```
-cargo build --release
-```
+[`examples/image_demo.rs`](https://github.com/atomashpolskiy/rustface/blob/master/examples/image_demo.rs) draws a rectangle around each face, and saves the result to `faces.png`. Run it from a clone of this repository:
 
-## Run demo
-
-Code for the demo is located in `examples/image_demo.rs` file. It performs face detection for a given image and saves the result into a file in the working directory.
-
-You can run the demo using:
-
-```
+```sh
 cargo run --release --example image_demo model/seeta_fd_frontal_v1.0.bin assets/test/scientists.jpg
 ```
 
-Please note that this library makes use of [Rayon](https://github.com/rayon-rs/rayon) framework to parallelize some computations. By default, **Rayon** spawns the same number of threads as the number of CPUs (logicals cores) available. Instead of making things faster, the penalty of switching between so many threads may severely hurt the performance, so it's strongly advised to keep the number of threads small by manually setting `RAYON_NUM_THREADS` environment variable.
+## Performance
 
-```
-# empirically found to be the sweet spot for the number of threads
-export RAYON_NUM_THREADS=2
-cargo run --release --example image_demo model/seeta_fd_frontal_v1.0.bin assets/test/scientists.jpg
-```
+Time to find the 29 faces in `assets/test/scientists.jpg` (1666x1136 pixels) on an Apple M1 Pro, which has 8 cores:
 
-Note that Rayon can be disabled entirely at compile time by providing the `--no-default-features` flag.
+| | 1 thread | 8 threads |
+| --- | ---: | ---: |
+| Rustface 0.1.7 | 450 ms | 1000 ms |
+| Rustface 0.2.0 | 75 ms | 20 ms |
 
-## TODO
+Multiple threads are used by default, by means of [Rayon](https://github.com/rayon-rs/rayon). Set `RAYON_NUM_THREADS` to
+limit their number, or disable the default features of this crate to use a single thread and have no dependencies at all.
 
-* Use stable SIMD intrinsics when available
-* Benchmark benefit of parallelisation. Compiler improvements may have reduced the relative benefit of parallel processing, especially when running on smaller images. Simplify where possible.
-* Parallelize remaining CPU intensive loops
-* Tests (it would make sense to start with an integration test for `Detector::detect`, based on the results retrieved from the original library)
+Run the benchmarks using `cargo bench`.
 
 ## Authors
 

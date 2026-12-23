@@ -16,23 +16,38 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
+//! Face detection, based on the SeetaFace engine.
+//!
+//! ```no_run
+//! # let (bytes, width, height) = (vec![0; 640 * 480], 640, 480);
+//! let mut detector = rustface::create_detector("/path/to/model")?;
+//! // The pixels of a grayscale image, one byte for each.
+//! let image = rustface::ImageData::new(&bytes, width, height);
+//! for face in detector.detect(&image) {
+//!     println!("found face with score {} at {:?}", face.score(), face.bbox());
+//! }
+//! # Ok::<(), std::io::Error>(())
+//! ```
+
+#![forbid(unsafe_code)]
+
 mod classifier;
 mod common;
 mod detector;
 mod feat;
-pub mod math;
 pub mod model;
 
 pub use crate::common::FaceInfo;
 pub use crate::common::ImageData;
 pub use crate::common::Rectangle;
-pub use crate::model::{load_model, read_model, Model};
+pub use crate::model::{Model, load_model, read_model};
 
 use crate::detector::FuStDetector;
 use std::io;
+use std::path::Path;
 
 /// Create a face detector, based on a file with model description.
-pub fn create_detector(path_to_model: &str) -> Result<Box<dyn Detector>, io::Error> {
+pub fn create_detector(path_to_model: impl AsRef<Path>) -> Result<Box<dyn Detector>, io::Error> {
     let model = load_model(path_to_model)?;
     Ok(create_detector_with_model(model))
 }
@@ -42,23 +57,18 @@ pub fn create_detector_with_model(model: Model) -> Box<dyn Detector> {
     Box::new(FuStDetector::new(model))
 }
 
-pub trait Detector {
-    /// Detect faces on input image.
-    ///
-    /// (1) The input image should be gray-scale, i.e. `num_channels` set to 1.
-    /// (2) Currently this function does not give the Euler angles, which are
-    ///     left with invalid values.
+/// Finds faces in images. A detector can be shared between threads.
+pub trait Detector: Send + Sync {
+    /// Detect the faces in an image.
     ///
     /// # Panics
     ///
-    /// Panics if `image` is not a legal image, e.g. it
-    /// - is not gray-scale (`num_channels` is not equal to 1)
-    /// - has `width` or `height` equal to 0
-    fn detect(&mut self, image: &ImageData) -> Vec<FaceInfo>;
+    /// Panics if the width or height of the image is 0.
+    fn detect(&self, image: &ImageData) -> Vec<FaceInfo>;
 
     /// Set the size of the sliding window.
     ///
-    /// The minimum size is constrained as no smaller than 20.
+    /// This has no effect, as the size of the window is determined by the model.
     ///
     /// # Panics
     ///
@@ -72,12 +82,13 @@ pub trait Detector {
     ///
     /// # Panics
     ///
-    /// Panics if `step_x` or `step_y` is less than or equal to 0.
+    /// Panics if `step_x` or `step_y` is equal to 0.
     fn set_slide_window_step(&mut self, step_x: u32, step_y: u32);
 
     /// Set the minimum size of faces to detect.
     ///
-    /// The minimum size is constrained as no smaller than 20.
+    /// Not looking for small faces makes detection much faster. As a face can not be much smaller than the
+    /// sliding window, which is 40 pixels wide, sizes from 20 to 40 have no effect.
     ///
     /// # Panics
     ///
@@ -87,12 +98,12 @@ pub trait Detector {
     /// Set the maximum size of faces to detect.
     ///
     /// The maximum face size actually used is computed as the minimum among:
-    /// user specified size, image width, image height.
+    /// user specified size, image width, image height. A size of 0 means that there is no limit.
     fn set_max_face_size(&mut self, max_face_size: u32);
 
     /// Set the factor between adjacent scales of image pyramid.
     ///
-    /// The value of the factor lies in (0.1, 0.99). For example, when it is set as 0.5,
+    /// The value of the factor lies in [0.01, 0.99]. For example, when it is set as 0.5,
     /// an input image of size w x h will be resized to 0.5w x 0.5h, 0.25w x 0.25h,  0.125w x 0.125h, etc.
     ///
     /// # Panics
@@ -111,6 +122,10 @@ pub trait Detector {
     ///
     /// # Panics
     ///
-    /// Panics if `thresh` is less than or equal to 0.
+    /// Panics if `thresh` is not greater than 0.
     fn set_score_thresh(&mut self, thresh: f64);
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
