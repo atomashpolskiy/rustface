@@ -6,6 +6,7 @@ Detection is about 5 times faster on a single thread, and about 50 times with th
 * Removed the `math` module.
 * Removed the methods of `Model`, which returned types that were not accessible.
 * Models that are not supported are rejected when loading them. This does not affect the model that is included.
+* `Detector` requires `Send` and `Sync`, and its method `detect` takes `&self`. This only affects your own implementations of it.
 * Requires Rust 1.88.
 
 **Fixes**
@@ -18,6 +19,7 @@ Detection is about 5 times faster on a single thread, and about 50 times with th
 **Improvements**
 * Multiple threads are used in a way that makes detection faster instead of slower (issue [#30](https://github.com/atomashpolskiy/rustface/issues/30)).
 * Uses 65% (8 threads) to 85% (1 thread) less memory for large images.
+* A `Detector` can be shared between threads, and `detect` no longer requires it to be mutable.
 * Cloning a `Model` no longer copies its data.
 * `load_model` and `create_detector` accept any type of path.
 * `FaceInfo`, `Rectangle` and `ImageData` implement `Copy`, and the first two `PartialEq`.

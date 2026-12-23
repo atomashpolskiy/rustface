@@ -59,7 +59,7 @@ impl FuStDetector {
 }
 
 impl Detector for FuStDetector {
-    fn detect(&mut self, image: &ImageData<'_>) -> Vec<FaceInfo> {
+    fn detect(&self, image: &ImageData<'_>) -> Vec<FaceInfo> {
         if !is_legal_image(image) {
             panic!("Illegal image: {:?}", image);
         }

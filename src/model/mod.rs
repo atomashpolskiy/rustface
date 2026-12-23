@@ -26,8 +26,8 @@ use crate::feat::SurfFeature;
 
 /// A trained face detection model.
 ///
-/// Models are immutable and cheap to clone: all clones share the same data. To detect faces from multiple threads,
-/// load the model once and create a detector for each thread from a clone.
+/// Models are immutable and cheap to clone: all clones share the same data. This makes it possible to create
+/// multiple detectors with different settings, while loading the model only once.
 #[derive(Clone)]
 pub struct Model(Arc<Funnel>);
 

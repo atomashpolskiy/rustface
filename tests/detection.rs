@@ -73,7 +73,7 @@ fn load(name: &str) -> image::GrayImage {
         .to_luma8()
 }
 
-fn detect(detector: &mut dyn Detector, image: &image::GrayImage) -> Vec<FaceInfo> {
+fn detect(detector: &dyn Detector, image: &image::GrayImage) -> Vec<FaceInfo> {
     detector.detect(&ImageData::new(image, image.width(), image.height()))
 }
 
@@ -96,20 +96,17 @@ fn assert_faces(actual: &[FaceInfo], expected: &[Expected]) {
 
 #[test]
 fn scientists() {
-    assert_faces(
-        &detect(&mut *detector(), &load("scientists.jpg")),
-        SCIENTISTS,
-    );
+    assert_faces(&detect(&*detector(), &load("scientists.jpg")), SCIENTISTS);
 }
 
 #[test]
 fn sts107() {
-    assert_faces(&detect(&mut *detector(), &load("sts107.png")), STS107);
+    assert_faces(&detect(&*detector(), &load("sts107.png")), STS107);
 }
 
 #[test]
 fn apollo11() {
-    assert_faces(&detect(&mut *detector(), &load("apollo11.png")), APOLLO11);
+    assert_faces(&detect(&*detector(), &load("apollo11.png")), APOLLO11);
 }
 
 /// The expected values are from the original C++ engine, as rustface 0.1.7 did not find the face at the edge.
@@ -117,33 +114,33 @@ fn apollo11() {
 fn faces_can_be_partially_outside_of_the_image() {
     let image = image::imageops::crop_imm(&load("apollo11.png"), 290, 95, 250, 200).to_image();
     assert_faces(
-        &detect(&mut *detector(), &image),
+        &detect(&*detector(), &image),
         &[(145, 88, 65, 21.966), (-7, -7, 59, 2.996)],
     );
 }
 
 #[test]
 fn a_detector_can_be_reused_for_images_of_different_sizes() {
-    let mut detector = detector();
+    let detector = detector();
     let (sts107, apollo11) = (load("sts107.png"), load("apollo11.png"));
-    assert_faces(&detect(&mut *detector, &sts107), STS107);
-    assert_faces(&detect(&mut *detector, &apollo11), APOLLO11);
-    assert_faces(&detect(&mut *detector, &sts107), STS107);
+    assert_faces(&detect(&*detector, &sts107), STS107);
+    assert_faces(&detect(&*detector, &apollo11), APOLLO11);
+    assert_faces(&detect(&*detector, &sts107), STS107);
 }
 
 #[test]
 fn nothing_is_detected_in_a_blank_image() {
     let image = image::GrayImage::from_pixel(200, 150, image::Luma([127]));
-    assert!(detect(&mut *detector(), &image).is_empty());
+    assert!(detect(&*detector(), &image).is_empty());
 }
 
 #[test]
 fn small_images_do_not_contain_faces() {
-    let mut detector = detector();
+    let detector = detector();
     for (width, height) in [(1, 1), (1, 100), (39, 200), (200, 39), (40, 40), (41, 43)] {
         let image =
             image::GrayImage::from_fn(width, height, |x, y| image::Luma([(x * 31 + y * 17) as u8]));
-        assert!(detect(&mut *detector, &image).is_empty());
+        assert!(detect(&*detector, &image).is_empty());
     }
 }
 
@@ -154,12 +151,12 @@ fn min_face_size_is_respected() {
 
     // This is not smaller than the default.
     detector.set_min_face_size(40);
-    assert_faces(&detect(&mut *detector, &sts107), STS107);
+    assert_faces(&detect(&*detector, &sts107), STS107);
 
     // The expected values are from the original C++ engine.
     detector.set_min_face_size(50);
     assert_faces(
-        &detect(&mut *detector, &apollo11),
+        &detect(&*detector, &apollo11),
         &[
             (280, 89, 59, 15.549),
             (135, 180, 57, 12.973),
@@ -168,7 +165,7 @@ fn min_face_size_is_respected() {
     );
 
     detector.set_min_face_size(100);
-    assert!(detect(&mut *detector, &sts107).is_empty());
+    assert!(detect(&*detector, &sts107).is_empty());
 }
 
 #[test]
@@ -176,9 +173,21 @@ fn max_face_size_is_respected() {
     let mut detector = detector();
     let image = load("apollo11.png");
     detector.set_max_face_size(20);
-    assert!(detect(&mut *detector, &image).is_empty());
+    assert!(detect(&*detector, &image).is_empty());
 
     // No limit.
     detector.set_max_face_size(0);
-    assert_faces(&detect(&mut *detector, &image), APOLLO11);
+    assert_faces(&detect(&*detector, &image), APOLLO11);
+}
+
+#[test]
+fn detector_can_be_shared_between_threads() {
+    let detector = rustface::create_detector(MODEL).unwrap();
+    let pixels = vec![0; 100 * 80];
+    let image = ImageData::new(&pixels, 100, 80);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| assert_eq!(detector.detect(&image), []));
+        }
+    });
 }

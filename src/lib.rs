@@ -57,7 +57,8 @@ pub fn create_detector_with_model(model: Model) -> Box<dyn Detector> {
     Box::new(FuStDetector::new(model))
 }
 
-pub trait Detector {
+/// Finds faces in images. A detector can be shared between threads.
+pub trait Detector: Send + Sync {
     /// Detect faces on input image.
     ///
     /// (1) The input image should be gray-scale, i.e. `num_channels` set to 1.
@@ -69,7 +70,7 @@ pub trait Detector {
     /// Panics if `image` is not a legal image, e.g. it
     /// - is not gray-scale (`num_channels` is not equal to 1)
     /// - has `width` or `height` equal to 0
-    fn detect(&mut self, image: &ImageData) -> Vec<FaceInfo>;
+    fn detect(&self, image: &ImageData) -> Vec<FaceInfo>;
 
     /// Set the size of the sliding window.
     ///

@@ -30,7 +30,7 @@ fn bench_detect(c: &mut Criterion) {
             .expect("failed to read the test image")
             .to_luma8();
         let (width, height) = img.dimensions();
-        let mut detector = detector();
+        let detector = detector();
         group.bench_function(name, |b| {
             let image = ImageData::new(&img, width, height);
             b.iter(|| detector.detect(black_box(&image)))
