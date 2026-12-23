@@ -18,7 +18,7 @@ Detection is about 5 times faster on a single thread, and about 50 times with th
 
 **Improvements**
 * Multiple threads are used in a way that makes detection faster instead of slower (issue [#30](https://github.com/atomashpolskiy/rustface/issues/30)).
-* Uses 65% (8 threads) to 85% (1 thread) less memory for large images.
+* Uses about 60% (8 threads) to 80% (1 thread) less memory for large images.
 * A `Detector` can be shared between threads, and `detect` no longer requires it to be mutable.
 * Cloning a `Model` no longer copies its data.
 * `load_model` and `create_detector` accept any type of path.
