@@ -16,6 +16,7 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
+use crate::common::WINDOW_SIZE;
 use crate::feat::{Rows, SurfFeature, SurfMlpFeatureMap};
 
 /// A multilayer perceptron with SURF features as input.
@@ -86,7 +87,7 @@ impl SurfMlpClassifier {
     /// Classify a window. Returns `None` if it is not a face.
     pub fn classify(
         &self,
-        window: &[[u8; 40]; 40],
+        window: &[[u8; WINDOW_SIZE]; WINDOW_SIZE],
         buffers: &mut SurfMlpBuffers,
     ) -> Option<Prediction> {
         let SurfMlpBuffers {

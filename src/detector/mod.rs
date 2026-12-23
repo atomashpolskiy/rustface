@@ -20,14 +20,11 @@ use std::iter;
 
 use crate::Detector;
 use crate::classifier::{LabBoostedClassifier, SurfMlpBuffers, SurfMlpClassifier};
-use crate::common::{FaceInfo, ImageData, Rectangle, Resizer, View, map_with};
+use crate::common::{FaceInfo, ImageData, Rectangle, Resizer, View, WINDOW_SIZE, map_with};
 use crate::feat::LabBoostedFeatureMap;
 use crate::model::Model;
 
-const FUST_MIN_WINDOW_SIZE: u32 = 20;
-
-/// Width and height of the windows that are classified. Faces are found by scaling the image.
-const WINDOW_SIZE: usize = 40;
+const MIN_FACE_SIZE: u32 = 20;
 
 /// The number of rows of windows, and that of individual windows, that are worth involving another thread for.
 /// Both take in the order of 50 to 100 microseconds.
@@ -50,7 +47,7 @@ impl FuStDetector {
             model,
             slide_wnd_step_x: 4,
             slide_wnd_step_y: 4,
-            min_face_size: FUST_MIN_WINDOW_SIZE,
+            min_face_size: MIN_FACE_SIZE,
             max_face_size: 0,
             cls_thresh: 3.85,
             image_pyramid_scale_factor: 0.8,
@@ -60,9 +57,12 @@ impl FuStDetector {
 
 impl Detector for FuStDetector {
     fn detect(&self, image: &ImageData<'_>) -> Vec<FaceInfo> {
-        if !is_legal_image(image) {
-            panic!("Illegal image: {:?}", image);
-        }
+        assert!(
+            image.width() > 0 && image.height() > 0,
+            "Illegal image size: {}x{}",
+            image.width(),
+            image.height()
+        );
 
         let mut max_face_size = image.height().min(image.width());
         if self.max_face_size > 0 {
@@ -84,26 +84,21 @@ impl Detector for FuStDetector {
     }
 
     fn set_window_size(&mut self, wnd_size: u32) {
-        if wnd_size < FUST_MIN_WINDOW_SIZE {
-            panic!("Illegal window size: {}", wnd_size);
-        }
+        assert!(wnd_size >= MIN_FACE_SIZE, "Illegal window size: {wnd_size}");
     }
 
     fn set_slide_window_step(&mut self, step_x: u32, step_y: u32) {
-        if step_x == 0 {
-            panic!("Illegal horizontal step: {}", step_x);
-        }
-        if step_y == 0 {
-            panic!("Illegal vertical step: {}", step_y);
-        }
+        assert!(step_x > 0, "Illegal horizontal step: {step_x}");
+        assert!(step_y > 0, "Illegal vertical step: {step_y}");
         self.slide_wnd_step_x = step_x;
         self.slide_wnd_step_y = step_y;
     }
 
     fn set_min_face_size(&mut self, min_face_size: u32) {
-        if min_face_size < FUST_MIN_WINDOW_SIZE {
-            panic!("Illegal min face size: {}", min_face_size);
-        }
+        assert!(
+            min_face_size >= MIN_FACE_SIZE,
+            "Illegal min face size: {min_face_size}"
+        );
         self.min_face_size = min_face_size;
     }
 
@@ -113,23 +108,17 @@ impl Detector for FuStDetector {
     }
 
     fn set_pyramid_scale_factor(&mut self, scale_factor: f32) {
-        if !(0.01..=0.99).contains(&scale_factor) {
-            panic!("Illegal scale factor: {}", scale_factor);
-        }
+        assert!(
+            (0.01..=0.99).contains(&scale_factor),
+            "Illegal scale factor: {scale_factor}"
+        );
         self.image_pyramid_scale_factor = scale_factor;
     }
 
     fn set_score_thresh(&mut self, thresh: f64) {
-        if thresh <= 0.0 {
-            panic!("Illegal threshold: {}", thresh);
-        }
+        assert!(thresh > 0.0, "Illegal threshold: {thresh}");
         self.cls_thresh = thresh;
     }
-}
-
-#[inline]
-fn is_legal_image(image: &ImageData<'_>) -> bool {
-    image.num_channels() == 1 && image.width() > 0 && image.height() > 0
 }
 
 impl FuStDetector {
@@ -255,7 +244,7 @@ impl LabScanner {
             for &y in *rows {
                 for (classifier, candidates) in classifiers.iter().zip(&mut candidates) {
                     let windows = (0..=max_x).step_by(step_x);
-                    classifier.classify_row(&image, feature_map, windows, y, WINDOW_SIZE, selected);
+                    classifier.classify_row(&image, feature_map, windows, y, selected);
                     candidates.extend(selected.iter().map(|&(x, score)| {
                         let bbox = Rectangle::new(
                             (x as f32 / scale + 0.5) as i32,

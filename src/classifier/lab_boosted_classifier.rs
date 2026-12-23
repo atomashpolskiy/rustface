@@ -16,7 +16,7 @@
 // You should have received a copy of the BSD 2-Clause License along with the software.
 // If not, see < https://opensource.org/licenses/BSD-2-Clause>.
 
-use crate::ImageData;
+use crate::common::{ImageData, WINDOW_SIZE};
 use crate::feat::LabBoostedFeatureMap;
 
 /// Windows with a lower standard deviation do not contain enough detail to be a face.
@@ -46,13 +46,13 @@ impl LabBoostedClassifier {
     pub const GROUP_SIZE: usize = 10;
 
     /// Features cover 9x9 pixels, and have to fit in a window.
-    pub const MAX_FEATURE_OFFSET: u8 = 40 - 9;
+    pub const MAX_FEATURE_OFFSET: u8 = WINDOW_SIZE as u8 - 9;
 
     pub fn new(groups: Vec<Group>) -> Self {
         LabBoostedClassifier { groups }
     }
 
-    /// Classify a row of windows of the given size, which start at (x, y) for each x in `windows`.
+    /// Classify a row of windows, which start at (x, y) for each x in `windows`.
     /// Stores the position and score of the ones that may be a face in `selected`.
     ///
     /// Computing a feature for all windows before moving on to the next one is much faster than doing it the other way
@@ -64,7 +64,6 @@ impl LabBoostedClassifier {
         feature_map: &LabBoostedFeatureMap,
         windows: impl Iterator<Item = usize>,
         y: usize,
-        size: usize,
         selected: &mut Vec<(usize, f32)>,
     ) {
         selected.clear();
@@ -91,11 +90,11 @@ impl LabBoostedClassifier {
             }
         }
 
-        selected.retain(|&(x, _)| std_dev(image, x, y, size) > MIN_STD_DEV);
+        selected.retain(|&(x, _)| std_dev(image, x, y, WINDOW_SIZE) > MIN_STD_DEV);
     }
 }
 
-/// The standard deviation of the pixels in a window.
+/// The standard deviation of the pixels in a window of the given size.
 fn std_dev(image: &ImageData<'_>, x: usize, y: usize, size: usize) -> f64 {
     let (mut sum, mut sum_of_squares) = (0, 0);
     for row in image

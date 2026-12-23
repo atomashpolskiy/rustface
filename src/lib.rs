@@ -59,17 +59,11 @@ pub fn create_detector_with_model(model: Model) -> Box<dyn Detector> {
 
 /// Finds faces in images. A detector can be shared between threads.
 pub trait Detector: Send + Sync {
-    /// Detect faces on input image.
-    ///
-    /// (1) The input image should be gray-scale, i.e. `num_channels` set to 1.
-    /// (2) Currently this function does not give the Euler angles, which are
-    ///     left with invalid values.
+    /// Detect the faces in an image.
     ///
     /// # Panics
     ///
-    /// Panics if `image` is not a legal image, e.g. it
-    /// - is not gray-scale (`num_channels` is not equal to 1)
-    /// - has `width` or `height` equal to 0
+    /// Panics if the width or height of the image is 0.
     fn detect(&self, image: &ImageData) -> Vec<FaceInfo>;
 
     /// Set the size of the sliding window.
@@ -88,7 +82,7 @@ pub trait Detector: Send + Sync {
     ///
     /// # Panics
     ///
-    /// Panics if `step_x` or `step_y` is less than or equal to 0.
+    /// Panics if `step_x` or `step_y` is equal to 0.
     fn set_slide_window_step(&mut self, step_x: u32, step_y: u32);
 
     /// Set the minimum size of faces to detect.
@@ -128,7 +122,7 @@ pub trait Detector: Send + Sync {
     ///
     /// # Panics
     ///
-    /// Panics if `thresh` is less than or equal to 0.
+    /// Panics if `thresh` is not greater than 0.
     fn set_score_thresh(&mut self, thresh: f64);
 }
 

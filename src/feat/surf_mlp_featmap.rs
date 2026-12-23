@@ -18,8 +18,7 @@
 
 use std::array;
 
-/// Width and height of the images that features are extracted from.
-const SIZE: usize = 40;
+use crate::common::WINDOW_SIZE as SIZE;
 
 /// Patches are placed at multiples of this step.
 const PATCH_STEP: usize = 16;

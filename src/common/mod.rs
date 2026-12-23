@@ -24,6 +24,9 @@ pub use self::image_data::ImageData;
 pub use self::parallel::map_with;
 pub use self::resize::{Resizer, View};
 
+/// Width and height of the windows that are classified. Faces of other sizes are found by scaling the image.
+pub const WINDOW_SIZE: usize = 40;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rectangle {
     x: i32,

@@ -22,7 +22,6 @@ pub struct ImageData<'a> {
     data: &'a [u8],
     width: u32,
     height: u32,
-    num_channels: u32,
 }
 
 impl<'a> ImageData<'a> {
@@ -38,7 +37,6 @@ impl<'a> ImageData<'a> {
             data,
             width,
             height,
-            num_channels: 1,
         }
     }
 
@@ -52,9 +50,10 @@ impl<'a> ImageData<'a> {
         self.height
     }
 
+    /// Always 1, as images are grayscale.
     #[inline]
     pub fn num_channels(&self) -> u32 {
-        self.num_channels
+        1
     }
 
     #[inline]
