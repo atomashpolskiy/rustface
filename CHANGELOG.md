@@ -1,4 +1,4 @@
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-23)
 
 Detection is about 5 times faster on a single thread, and about 50 times with the default settings on a CPU with 8 cores.
 
