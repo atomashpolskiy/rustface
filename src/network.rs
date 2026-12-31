@@ -575,16 +575,12 @@ fn add_tasks<'a>(
         let steps = steps.iter().zip(&sizes).rev();
         steps.fold(rows, |rows, (step, size)| step.input_rows(&rows, size[1]))
     };
-    let rows = source
-        .rows()
-        .divide_output(height, tasks.next_index(), |rows| {
-            source.input_rows(source_rows(rows))
-        });
+    let rows = tasks.divide_output(source.rows(), height, |rows| {
+        source.input_rows(source_rows(rows))
+    });
     let stride = width * depth;
     for band in rows.bands() {
         let band_rows = band[0].start..band[band.len() - 1].end;
-        let mut next_source_row = source_rows(band_rows.clone()).start;
-
         // For each step, the size of the input and the rows of the output
         let mut plan = Vec::new();
         let mut step_rows = band_rows.clone();
@@ -593,6 +589,7 @@ fn add_tasks<'a>(
             plan.push((step, *size, step_rows));
             step_rows = input_rows;
         }
+        let mut next_source_row = step_rows.start;
         // The tasks of the band use these one after the other.
         let running = Arc::new(LazyLock::new(move || {
             let steps = plan.iter().rev();
@@ -608,8 +605,7 @@ fn add_tasks<'a>(
             let source = source.clone();
             let running = Arc::clone(&running);
             let is_last = output_rows.end == band_rows.end;
-            let index = tasks.next_index();
-            tasks.add(previous, inputs, move |results| {
+            let index = tasks.add(previous, inputs, move |results| {
                 let mut running = running.lock().unwrap();
                 let mut data = vec![[0.0; LANES]; stride * output_rows.len()];
                 let mut output = data.chunks_exact_mut(stride);
