@@ -10,12 +10,16 @@ Images are 1024 pixels wide. They are used at that size, or resized to fit in 64
 
 | Detector | Parameters | Image size | Easy | Medium | Hard | 1 thread | 8 threads |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| **Rustface** | | 640 | 61.3 | 40.0 | 16.7 | 11 ms | 3 ms |
-| **Rustface** | | original | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
-| **Rustface** | | enlarged 2x | 69.2 | 65.6 | 40.7 | 133 ms | 28 ms |
+| **Rustface** | 0.07 M | 640 | 90.3 | 87.3 | 70.1 | 15 ms | 6 ms |
+| **Rustface** | 0.07 M | original | 90.8 | 89.3 | 81.1 | 60 ms | 20 ms |
+| Rustface 0.2 (SeetaFace) | | 640 | 61.3 | 40.0 | 16.7 | 11 ms | 3 ms |
+| Rustface 0.2 (SeetaFace) | | original | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
+| Rustface 0.2 (SeetaFace) | | enlarged 2x | 69.2 | 65.6 | 40.7 | 133 ms | 28 ms |
+| YuNet-n, OpenCV | 0.07 M | 640 | 90.2 | 87.2 | 70.4 | 19 ms | 9 ms |
+| YuNet-n, OpenCV | 0.07 M | original | 89.3 | 88.5 | 81.6 | 60 ms | 23 ms |
+| YuNet-s, OpenCV | 0.05 M | 640 | 87.7 | 83.8 | 60.5 | 14 ms | 8 ms |
+| YuNet-s, OpenCV | 0.05 M | original | 88.8 | 87.2 | 77.4 | 45 ms | 18 ms |
 | OpenCV Haar cascade | | original | 42.9 | 38.3 | 19.0 | 230 ms | 52 ms |
-| YuNet | 0.05 M | 640 | 87.7 | 83.8 | 60.5 | 16 ms | 8 ms |
-| YuNet | 0.05 M | original | 88.8 | 87.2 | 77.4 | 49 ms | 19 ms |
 | SCRFD-500M | 0.6 M | 640 | 90.5 | 88.1 | 68.3 | 33 ms | |
 | RetinaFace MobileNet-0.25 | 0.4 M | 640 | 89.2 | 83.0 | 54.4 | 37 ms | |
 | SCRFD-1G | 0.6 M | 640 | 92.4 | 90.6 | 74.6 | 57 ms | |
@@ -37,21 +41,21 @@ MogFace: 97.1 / 96.6 / 93.8.
 Times exclude decoding and resizing the image, and vary by about 10%. YuNet and the Haar cascade run on OpenCV, and the
 others on ONNX Runtime. Times of the latter with 8 threads varied too much to include them.
 
+Rustface uses the weights of YuNet-n. Unlike OpenCV, it also searches larger images at half the size. This makes no
+difference for most of the images of 640 pixels.
+
 ### Recall by size of the face
 
 The part of the faces of the hard subset that is found, with one false positive in 10 images:
 
 | Height in pixels | 10-20 | 20-40 | 40-80 | 80-160 | 160 and up |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rustface, original | 0% | 15% | 54% | 67% | 75% |
-| Rustface, enlarged 2x | 3% | 35% | 57% | 64% | 73% |
-| YuNet, original | 18% | 56% | 77% | 84% | 86% |
+| Rustface, original | 27% | 61% | 79% | 85% | 91% |
+| Rustface 0.2, original | 0% | 15% | 54% | 67% | 75% |
+| YuNet-n, OpenCV, original | 30% | 62% | 78% | 84% | 87% |
 
-With the default threshold of 3.85, Rustface has a precision of 98% and a recall of 19% for the hard subset, at the
-original size.
-
-Rustface returns squares, while the annotated boxes are taller than they are wide. This hardly matters: requiring an
-overlap of 0.3 instead of 0.5 adds 2 to 3 points.
+With the default threshold of 0.8, Rustface has a precision of 97% and a recall of 59% for the hard subset, at the
+original size. Those of version 0.2 are 98% and 19%.
 
 ## Comparison with published results
 
@@ -60,7 +64,8 @@ overlap of 0.3 instead of 0.5 adds 2 to 3 points.
 | SCRFD-500M | 90.5 / 88.1 / 68.3 | [90.6 / 88.1 / 68.5](https://github.com/deepinsight/insightface/tree/master/detection/scrfd) |
 | SCRFD-34G | 96.1 / 94.9 / 85.3 | [96.1 / 94.9 / 85.3](https://github.com/deepinsight/insightface/tree/master/detection/scrfd) |
 | YOLO11x | 96.2 / 95.2 / 87.9 | [96.3 / 95.2 / 88.0](https://huggingface.co/AdamCodd/YOLOv11x-face-detection) |
-| YuNet, original | 88.8 / 87.2 / 77.4 | [88.4 / 86.6 / 75.0](https://huggingface.co/opencv/face_detection_yunet), image size not stated |
+| YuNet-s, original | 88.8 / 87.2 / 77.4 | [88.4 / 86.6 / 75.0](https://huggingface.co/opencv/face_detection_yunet), image size not stated |
+| YuNet-n, original | 89.3 / 88.5 / 81.6 | [89.2 / 88.3 / 81.1](https://github.com/ShiqiYu/YuNet.train) |
 
 Published results are often for multiple scales, which can not be compared with the ones above. For example, SCRFD-10G is
 listed with an AP for hard of [90.8](https://arxiv.org/abs/2610.05865) in that case, instead of 83 at 640 pixels.
@@ -72,7 +77,8 @@ listed with an AP for hard of [90.8](https://arxiv.org/abs/2610.05865) in that c
 | | License |
 | --- | --- |
 | WIDER FACE | CC BY-NC-ND 4.0 |
-| YuNet, RetinaFace | MIT |
+| YuNet | BSD 3-Clause |
+| RetinaFace | MIT |
 | SCRFD | Non-commercial research only, according to its [authors](https://github.com/deepinsight/insightface#license). The repository with the ONNX files says Apache 2.0. |
 | YOLO | AGPL 3.0, according to the ONNX files. The repositories say Apache 2.0 (YOLO11x) and GPL 3.0 (YOLO11n). |
 
@@ -87,14 +93,14 @@ benchmarks/widerface/download.sh
 
 IMAGES=benchmarks/widerface/data/val/WIDER_val/images
 PREDICTIONS=benchmarks/widerface/data/predictions
-cargo run --release --example widerface model/seeta_fd_frontal_v1.0.bin $IMAGES $PREDICTIONS/rustface@original
-uv run benchmarks/widerface/detect_onnx.py yunet@original scrfd_500m@640
+cargo run --release --example widerface $IMAGES $PREDICTIONS/rustface@original
+uv run benchmarks/widerface/detect_onnx.py yunet_n@original scrfd_500m@640
 uv run benchmarks/widerface/evaluate.py $PREDICTIONS/*
 ```
 
 To measure the time per image:
 
 ```sh
-RAYON_NUM_THREADS=1 cargo run --release --example widerface -- --time model/seeta_fd_frontal_v1.0.bin $IMAGES 60
-uv run benchmarks/widerface/detect_onnx.py --threads 1 --time 60 yunet@original
+RAYON_NUM_THREADS=1 cargo run --release --example widerface -- --time $IMAGES 60
+uv run benchmarks/widerface/detect_onnx.py --threads 1 --time 60 yunet_n@original
 ```
