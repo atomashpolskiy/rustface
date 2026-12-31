@@ -32,9 +32,9 @@
 
 Rustface finds faces in images, and the position of the eyes, nose and mouth of each face. It is an implementation of
 [YuNet](https://github.com/ShiqiYu/YuNet.train), a small neural network that is made to run on a CPU. The model is
-included, there is no unsafe code, and the only dependency is optional.
+included, and the crate has no unsafe code and no dependencies.
 
-Versions up to 0.2 use SeetaFace instead, which is up to 1.4 times as fast but finds far fewer faces.
+Versions up to 0.2 use SeetaFace instead, which is up to 1.3 times as fast but finds far fewer faces.
 
 ## Usage
 
@@ -59,9 +59,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 * Faces have to be at least 10 to 20 pixels high. Enlarge the image first if you need to find smaller ones.
-* The time and memory that are needed are proportional to the number of pixels: about 180 MB for a photo of 12
-  megapixels. Use `set_min_face_size` if you do not need to find small faces, as this makes detection
-  [much faster](#performance).
+* The time and memory that are needed are proportional to the number of pixels. Use `set_min_face_size` if you do not
+  need to find small faces, as this makes detection [much faster](#performance).
 * Use `set_score_threshold` to find more faces, at the cost of more false positives.
 
 See the [documentation](https://docs.rs/rustface) for more information.
@@ -81,8 +80,8 @@ an Apple M1 Pro. These images are 1024 pixels wide.
 
 | | Easy | Medium | Hard | 1 thread | 8 threads |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rustface | 90.8 | 89.3 | 81.1 | 43 ms | 11 ms |
-| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 11 ms | 4 ms |
+| Rustface | 90.8 | 89.3 | 81.1 | 44 ms | 10 ms |
+| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 11 ms | 3 ms |
 | Rustface 0.2 (SeetaFace) | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
 
 There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).
@@ -94,10 +93,10 @@ are the time and total memory use of a program for a photo of 12 megapixels on a
 
 | Minimum size | 1 thread | 8 threads | Memory |
 | ---: | ---: | ---: | ---: |
-| none (default) | 610 ms | 130 ms | 180 MB |
-| 40 pixels | 395 ms | 84 ms | 135 MB |
-| 60 pixels | 175 ms | 40 ms | 85 MB |
-| 120 pixels | 48 ms | 13 ms | 75 MB |
+| none (default) | 610 ms | 115 ms | 120 MB |
+| 40 pixels | 400 ms | 78 ms | 90 MB |
+| 60 pixels | 180 ms | 35 ms | 80 MB |
+| 120 pixels | 50 ms | 11 ms | 75 MB |
 | 240 pixels | 14 ms | 4 ms | 75 MB |
 
 Loading the photo takes 75 MB by itself.
@@ -106,8 +105,8 @@ Values up to 30 only leave out smaller faces. With higher ones, some of the face
 minimum are not found: for a minimum of 60 pixels, 79% of the faces of at least that size in WIDER FACE are found, instead
 of 82%.
 
-Multiple threads are used by default, by means of [Rayon](https://github.com/rayon-rs/rayon). Set `RAYON_NUM_THREADS` to
-limit their number, or disable the default features of this crate to use a single thread and have no dependencies at all.
+By default, there is a thread for each CPU core, except for small images. Use `set_max_threads` to limit their number. If
+you handle many images at the same time, a single thread for each of them is the most efficient.
 
 By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is about
 twice as fast when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`.

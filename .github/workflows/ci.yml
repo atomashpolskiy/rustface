@@ -25,7 +25,6 @@ jobs:
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal
       - run: rustup default ${{ matrix.toolchain }}
       - run: cargo test --locked
-      - run: cargo test --locked --no-default-features
 
   lint:
     runs-on: ubuntu-latest
@@ -35,8 +34,7 @@ jobs:
       - run: rustup default stable
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo check --locked --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check --locked --target wasm32-unknown-unknown

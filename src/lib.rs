@@ -15,7 +15,7 @@ mod detector;
 mod face;
 mod image_data;
 mod network;
-mod parallel;
+mod tasks;
 
 pub use crate::detector::Detector;
 pub use crate::face::{FaceInfo, Landmarks, Rectangle};

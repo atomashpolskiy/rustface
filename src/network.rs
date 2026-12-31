@@ -2,8 +2,9 @@
 
 use std::ops::Range;
 
-use crate::ImageData;
-use crate::parallel::{for_each_chunk, join, num_chunks};
+use crate::FaceInfo;
+use crate::image_data::Image;
+use crate::tasks::{Inputs, Rows, Tasks};
 
 /// The size of the image is rounded up to a multiple of this.
 const MAX_STRIDE: usize = 32;
@@ -11,7 +12,7 @@ const MAX_STRIDE: usize = 32;
 /// The numbers of channels are multiples of this, which allows the compiler to generate SIMD instructions.
 const LANES: usize = 16;
 
-type Block = [f32; LANES];
+pub type Block = [f32; LANES];
 
 /// Depthwise convolutions handle this number of channels at once, as the values of more channels do not fit in the
 /// registers of the CPU.
@@ -36,18 +37,21 @@ const POINTWISE_PIXELS: usize = if cfg!(all(
     PIXELS
 };
 
-/// The number of multiplications that is worth involving another thread for, which takes in the order of 20 microseconds.
-const MIN_WORK_PER_THREAD: usize = 1 << 19;
-
-/// The minimum number of rows that a thread computes at once. For each group of rows, some rows of earlier layers have to
-/// be computed that are also needed for the adjacent groups.
-const MIN_ROWS_PER_CHUNK: usize = 8;
-
 static WEIGHTS: &[u8] = include_bytes!("../model/yunet_n.bin");
 
+/// The result of a task.
+pub enum TaskResult {
+    /// Some rows of an image.
+    Pixels(Vec<u8>),
+    /// Some rows of a feature map.
+    Features(Vec<Block>),
+    Faces(Vec<FaceInfo>),
+}
+
 /// The output of a layer. All channels of a pixel are adjacent.
-pub struct FeatureMap {
-    data: Vec<Block>,
+#[derive(Clone, Copy)]
+struct FeatureMap {
+    rows: Rows,
     width: usize,
     height: usize,
     /// The number of blocks for each pixel.
@@ -55,18 +59,24 @@ pub struct FeatureMap {
 }
 
 impl FeatureMap {
-    /// The number of blocks in a row.
-    fn stride(&self) -> usize {
-        self.width * self.depth
+    /// Returns row `y`, given the result of its task.
+    fn row<'r>(&self, results: &'r Inputs<TaskResult>, y: usize) -> &'r [Block] {
+        let (TaskResult::Features(data), y) = self.rows.find(results, y) else {
+            unreachable!("the task computes something else");
+        };
+        let stride = self.width * self.depth;
+        &data[y * stride..][..stride]
     }
+}
 
-    fn row(&self, y: usize) -> &[Block] {
-        &self.data[y * self.stride()..][..self.stride()]
-    }
-
-    pub fn rows(&self) -> impl Iterator<Item = &[Block]> {
-        self.data.chunks_exact(self.stride())
-    }
+/// Some rows of the output of the network. For each pixel, these are the class, the objectness, the 4 numbers of the
+/// box and the 10 numbers of the landmarks.
+pub struct NetworkOutput {
+    pub data: Vec<Block>,
+    pub width: usize,
+    pub first_row: usize,
+    /// The distance in the image between adjacent pixels.
+    pub stride: usize,
 }
 
 /// Unlike `f32::max` this does not handle NaN, which makes it a single instruction on all platforms.
@@ -77,8 +87,8 @@ fn max(a: f32, b: f32) -> f32 {
 
 /// Add the product of a number and a block to another block.
 ///
-/// With iterators instead of `from_fn`, the compiler does not use SIMD instructions for some build settings, which makes
-/// detection up to 4 times slower.
+/// With iterators instead of `from_fn`, the compiler does not use SIMD instructions for some build settings, which
+/// makes detection up to 4 times slower.
 #[inline(always)]
 fn add_product(sum: &mut Block, factor: f32, block: &Block) {
     *sum = std::array::from_fn(|lane| multiply_add(factor, block[lane], sum[lane]));
@@ -143,17 +153,23 @@ impl ImageConvolution {
     }
 
     /// Compute a row of the output.
-    fn apply(&self, image: &ImageData<'_>, y: usize, output: &mut [Block]) {
+    fn apply(
+        &self,
+        image: &Image<'_>,
+        results: &Inputs<TaskResult>,
+        y: usize,
+        output: &mut [Block],
+    ) {
         // Everything outside of the image is black, including one pixel on the left.
-        let mut rows = [(); 3].map(|()| vec![0.0; 3 * (1 + 2 * output.len())]);
-        for (i, row) in rows.iter_mut().enumerate() {
+        let mut input = [(); 3].map(|()| vec![0.0; 3 * (1 + 2 * output.len())]);
+        for (i, row) in input.iter_mut().enumerate() {
             if let Some(y) = (2 * y + i).checked_sub(1)
-                && y < image.height() as usize
+                && y < image.height()
             {
-                image.read_row(y, &mut row[3..]);
+                image.read_row(results, y, &mut row[3..]);
             }
         }
-        self.apply_to_row(rows.each_ref().map(Vec::as_slice), output);
+        self.apply_to_row(input.each_ref().map(Vec::as_slice), output);
     }
 
     fn apply_to_row(&self, input: [&[f32]; 3], output: &mut [Block]) {
@@ -279,8 +295,8 @@ impl Layer {
         }
     }
 
-    /// For some build settings, the compiler generates code that is up to 3 times slower if it knows that there are 3 rows.
-    /// That is why the rows of the input and weights are not in arrays, and why this is not inlined.
+    /// For some build settings, the compiler generates code that is up to 3 times slower if it knows that there are 3
+    /// rows. That is why the rows of the input and weights are not in arrays, and why this is not inlined.
     #[inline(never)]
     fn depthwise_row(&self, input: &[Vec<HalfBlock>], output: &mut [Block]) {
         let width = output.len() / self.pointwise.len();
@@ -327,12 +343,13 @@ impl Layer {
     }
 }
 
-/// Where the rows of the input of a series of steps come from.
+/// The input of a series of steps.
+#[derive(Clone, Copy)]
 enum Source<'a> {
-    Image(&'a ImageConvolution, &'a ImageData<'a>),
-    Map(&'a FeatureMap),
+    Image(&'a ImageConvolution, Image<'a>),
+    Map(FeatureMap),
     /// The sum of a map and one of half the size, of which the pixels are repeated.
-    Sum(&'a FeatureMap, &'a FeatureMap),
+    Sum(FeatureMap, FeatureMap),
 }
 
 impl Source<'_> {
@@ -340,27 +357,50 @@ impl Source<'_> {
     fn size(&self) -> [usize; 3] {
         match self {
             Source::Image(_, image) => {
-                let size = |length: u32| (length as usize).next_multiple_of(MAX_STRIDE) / 2;
+                let size = |length: usize| length.next_multiple_of(MAX_STRIDE) / 2;
                 [size(image.width()), size(image.height()), 1]
             }
             Source::Map(map) | Source::Sum(map, _) => [map.width, map.height, map.depth],
         }
     }
 
+    /// The tasks that compute what is needed for some rows.
+    fn tasks(&self, rows: &Range<usize>) -> impl Iterator<Item = usize> + use<> {
+        let (tasks, other_tasks) = match self {
+            Source::Image(_, image) => {
+                // The rows below the image are black, and do not need a task.
+                let end = (2 * rows.end).min(image.height());
+                let start = (2 * rows.start).saturating_sub(1).min(end);
+                (image.tasks(start..end), 0..0)
+            }
+            Source::Map(map) => (map.rows.tasks(rows.clone()), 0..0),
+            Source::Sum(map, smaller) => (
+                map.rows.tasks(rows.clone()),
+                smaller.rows.tasks(rows.start / 2..rows.end.div_ceil(2)),
+            ),
+        };
+        tasks.chain(other_tasks)
+    }
+
     /// Returns a row, which may be stored in the buffer.
-    fn row<'a>(&'a self, y: usize, buffer: &'a mut Vec<Block>) -> &'a [Block] {
+    fn row<'r>(
+        &self,
+        results: &'r Inputs<TaskResult>,
+        y: usize,
+        buffer: &'r mut Vec<Block>,
+    ) -> &'r [Block] {
         match self {
             Source::Image(layer, image) => {
                 buffer.resize(self.size()[0], [0.0; LANES]);
-                layer.apply(image, y, buffer);
+                layer.apply(image, results, y, buffer);
                 buffer
             }
-            Source::Map(map) => map.row(y),
+            Source::Map(map) => map.row(results, y),
             Source::Sum(map, smaller) => {
                 buffer.clear();
-                buffer.extend_from_slice(map.row(y));
+                buffer.extend_from_slice(map.row(results, y));
                 let depth = map.depth;
-                let smaller = smaller.row(y / 2).chunks_exact(depth);
+                let smaller = smaller.row(results, y / 2).chunks_exact(depth);
                 for (pixels, other) in buffer.chunks_exact_mut(2 * depth).zip(smaller) {
                     for pixel in pixels.chunks_exact_mut(depth) {
                         for (block, other) in pixel.iter_mut().zip(other) {
@@ -396,14 +436,6 @@ impl Step {
         match self {
             Step::Layer(layer) => [width, height, layer.pointwise.len()],
             Step::MaxPool => [width / 2, height / 2, depth],
-        }
-    }
-
-    /// The number of multiplications for each row of the input.
-    fn work(&self, [width, _, depth]: [usize; 3]) -> usize {
-        match self {
-            Step::Layer(layer) => width * layer.pointwise.len() * LANES * (layer.inputs + 9),
-            Step::MaxPool => width * depth * LANES,
         }
     }
 }
@@ -509,62 +541,71 @@ fn add_row<'a>(
     }
 }
 
-/// Apply some steps. Only the results of the last one are stored completely. The rows of the others are used right away,
-/// which needs far less memory.
-fn apply(source: Source, steps: &[Step]) -> FeatureMap {
+/// Add tasks that each apply some steps to some rows. Only the results of the last step are stored completely. The rows
+/// of the others are used right away, which needs far less memory. `finish` gets the results, with the index of the
+/// first row.
+fn add_tasks<'a>(
+    tasks: &mut Tasks<'a, TaskResult>,
+    source: Source<'a>,
+    steps: &'a [Step],
+    finish: impl Fn(Vec<Block>, usize) -> TaskResult + Copy + Send + 'a,
+) -> FeatureMap {
     let mut sizes = vec![source.size()];
     for step in steps {
         sizes.push(step.output_size(sizes[sizes.len() - 1]));
     }
     let [width, height, depth] = sizes[steps.len()];
-    let mut output = FeatureMap {
-        data: vec![[0.0; LANES]; width * height * depth],
+    let map = FeatureMap {
+        rows: Rows {
+            first_task: tasks.next_index(),
+            rows_per_task: tasks.rows_per_task(height),
+        },
         width,
         height,
         depth,
     };
-    // The number of multiplications for a row of the output
-    let work: usize = steps
-        .iter()
-        .zip(&sizes)
-        .map(|(step, size)| step.work(*size) * size[1] / height)
-        .sum();
-    let stride = output.stride();
-    let rows_per_chunk = height.div_ceil(num_chunks()).max(MIN_ROWS_PER_CHUNK);
-    for_each_chunk(
-        &mut output.data,
-        stride * rows_per_chunk,
-        MIN_WORK_PER_THREAD.div_ceil(work * rows_per_chunk),
-        |chunk, output| {
-            let first = chunk * rows_per_chunk;
-            let mut rows = first..first + output.len() / stride;
-            let mut running = Vec::new();
-            for (step, size) in steps.iter().zip(&sizes).rev() {
-                running.push(RunningStep::new(step, *size, &rows));
-                rows = step.input_rows(&rows, size[1]);
-            }
-            running.reverse();
-
-            let mut output = output.chunks_exact_mut(stride);
+    let stride = width * depth;
+    for first_row in (0..height).step_by(map.rows.rows_per_task) {
+        let output_rows = first_row..(first_row + map.rows.rows_per_task).min(height);
+        let output_len = stride * output_rows.len();
+        // For each step, the size of the input and the rows of the output
+        let mut plan = Vec::new();
+        let mut rows = output_rows;
+        for (step, size) in steps.iter().zip(&sizes).rev() {
+            let input_rows = step.input_rows(&rows, size[1]);
+            plan.push((step, *size, rows));
+            rows = input_rows;
+        }
+        tasks.add(source.tasks(&rows), move |results| {
+            let mut running: Vec<_> = plan
+                .iter()
+                .rev()
+                .map(|(step, size, rows)| RunningStep::new(step, *size, rows))
+                .collect();
+            let mut data = vec![[0.0; LANES]; output_len];
+            let mut output = data.chunks_exact_mut(stride);
             let mut buffer = Vec::new();
             for y in rows {
-                add_row(&mut running, Some(source.row(y, &mut buffer)), &mut output);
+                let row = source.row(results, y, &mut buffer);
+                add_row(&mut running, Some(row), &mut output);
             }
             for i in 0..running.len() {
                 if running[i].ends_at_border {
                     add_row(&mut running[i..], None, &mut output);
                 }
             }
-        },
-    );
-    output
+            finish(data, first_row)
+        });
+    }
+    map
 }
 
 pub struct Network {
     first: ImageConvolution,
     /// The numbers are the strides of the outputs: the distance in the image between adjacent pixels.
     backbone_4: Vec<Step>,
-    /// These are two groups of steps, as threads would compute more of the same rows if they did all of them at once.
+    /// These are two groups of steps, as adjacent tasks would compute more of the same rows if they did all of them at
+    /// once.
     backbone_8: [Vec<Step>; 2],
     backbone_16: Vec<Step>,
     backbone_32: Vec<Step>,
@@ -618,31 +659,38 @@ impl Network {
         }
     }
 
-    /// Returns the outputs for the strides 8, 16 and 32. For each pixel, these are the class, the objectness, the 4
-    /// numbers of the box and the 10 numbers of the landmarks.
-    pub fn apply(&self, image: &ImageData<'_>) -> [FeatureMap; 3] {
-        let stride_8 = {
-            // These are large, so do not keep them in memory.
-            let stride_4 = apply(Source::Image(&self.first, image), &self.backbone_4);
-            let input = apply(Source::Map(&stride_4), &self.backbone_8[0]);
-            drop(stride_4);
-            apply(Source::Map(&input), &self.backbone_8[1])
-        };
-        let stride_16 = apply(Source::Map(&stride_8), &self.backbone_16);
-        let stride_32 = apply(Source::Map(&stride_16), &self.backbone_32);
+    /// Add tasks that apply the network to an image. `find_faces` handles the output.
+    pub fn add_tasks<'a>(
+        &'a self,
+        tasks: &mut Tasks<'a, TaskResult>,
+        image: Image<'a>,
+        find_faces: impl Fn(NetworkOutput) -> Vec<FaceInfo> + Copy + Send + 'a,
+    ) {
+        let mut add =
+            |source, steps| add_tasks(tasks, source, steps, |data, _| TaskResult::Features(data));
+        let stride_4 = add(Source::Image(&self.first, image), &self.backbone_4);
+        let stride_8 = add(Source::Map(stride_4), &self.backbone_8[0]);
+        let stride_8 = add(Source::Map(stride_8), &self.backbone_8[1]);
+        let stride_16 = add(Source::Map(stride_8), &self.backbone_16);
+        let stride_32 = add(Source::Map(stride_16), &self.backbone_32);
+        let stride_32 = add(Source::Map(stride_32), &self.neck_32);
+        let stride_16 = add(Source::Sum(stride_16, stride_32), &self.neck_16);
 
-        let stride_32 = apply(Source::Map(&stride_32), &self.neck_32);
-        let stride_16 = apply(Source::Sum(&stride_16, &stride_32), &self.neck_16);
-
-        let (output_8, (output_16, output_32)) = join(
-            || apply(Source::Sum(&stride_8, &stride_16), &self.neck_and_head_8),
-            || {
-                join(
-                    || apply(Source::Map(&stride_16), &self.head_16),
-                    || apply(Source::Map(&stride_32), &self.head_32),
-                )
-            },
-        );
-        [output_8, output_16, output_32]
+        let stride_8 = Source::Sum(stride_8, stride_16);
+        for (source, steps, stride) in [
+            (stride_8, &self.neck_and_head_8, 8),
+            (Source::Map(stride_16), &self.head_16, 16),
+            (Source::Map(stride_32), &self.head_32, 32),
+        ] {
+            let width = source.size()[0];
+            add_tasks(tasks, source, steps, move |data, first_row| {
+                TaskResult::Faces(find_faces(NetworkOutput {
+                    data,
+                    width,
+                    first_row,
+                    stride,
+                }))
+            });
+        }
     }
 }

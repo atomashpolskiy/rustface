@@ -6,6 +6,8 @@
 //! Images are used at their original size by default. They can also be resized to fit in a square of
 //! `max-side` pixels, or by a factor, such as `x2`. Predictions refer to the original image. A value such as `min60` sets
 //! the minimum size of the faces.
+//!
+//! Set the environment variable `THREADS` to limit the number of threads for each image when measuring the time.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -74,8 +76,12 @@ fn main() -> Result<()> {
     match args[..] {
         ["--time", images, count, ref size @ ..] => {
             let size = Size::parse(size.first().copied())?;
+            let mut detector = size.detector();
+            if let Ok(threads) = std::env::var("THREADS") {
+                detector.set_max_threads(threads.parse()?);
+            }
             time(
-                &size.detector(),
+                &detector,
                 &list_images(Path::new(images))?,
                 count.parse()?,
                 size,
@@ -86,6 +92,8 @@ fn main() -> Result<()> {
             let mut detector = size.detector();
             // Nearly all detections are needed for a complete precision-recall curve.
             detector.set_score_threshold(0.02);
+            // Several images are handled at the same time instead.
+            detector.set_max_threads(1);
             predict(
                 &detector,
                 &list_images(Path::new(images))?,
