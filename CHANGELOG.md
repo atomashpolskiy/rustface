@@ -25,6 +25,44 @@ also worth it if you upgrade from 0.1.7. The README explains how.
 Detection needs less memory than in 0.1.7. Compared to 0.2.0 with a minimum of 40 pixels, it needs about 2 to 3 times as
 much for small images, and less for large photos.
 
+### Upgrading from 0.1.7
+
+Before:
+
+```rust
+let mut detector = rustface::create_detector("seeta_fd_frontal_v1.0.bin")?;
+detector.set_min_face_size(20);
+detector.set_score_thresh(2.0);
+detector.set_pyramid_scale_factor(0.8);
+detector.set_slide_window_step(4, 4);
+
+let gray = image.to_luma8();
+let faces = detector.detect(&ImageData::new(&gray, gray.width(), gray.height()));
+```
+
+After:
+
+```rust
+let detector = rustface::Detector::new();
+
+let rgb = image.to_rgb8();
+let faces = detector.detect(&ImageData::from_rgb(&rgb, rgb.width(), rgb.height()));
+```
+
+1. Delete your copy of `seeta_fd_frontal_v1.0.bin`, and the code that loads it. The new model is part of the crate.
+2. Use color images if you have them, as these give better results. Use `ImageData::from_gray` if you do not.
+3. Remove `set_score_thresh`. Start with the default threshold, and only use `set_score_threshold` if you find too many or
+   too few faces. Scores are now from 0 to 1, so old values such as 2.0 can not be converted.
+4. Remove the calls to `set_window_size`, `set_slide_window_step`, `set_pyramid_scale_factor` and `set_max_face_size`.
+   There is no replacement, as the new model does not need them.
+5. Check your value for `set_min_face_size`. **It had no effect in 0.1.7, but now smaller faces are left out.** Remove it to
+   find all faces, or use 40 to find faces of about the same size as before.
+6. Positions, sizes and scores of faces are now `f32`. Round them if you need whole pixels, and note that a face can be
+   partially outside of the image.
+7. If you enable the feature `rayon` explicitly, remove it. Use `set_max_threads(1)` if you had disabled it.
+
+### Changes
+
 **Breaking changes**
 * The model is included, so there is no need to load a file. `Detector::new` replaces `create_detector`,
   `create_detector_with_model`, `load_model` and `read_model`.
