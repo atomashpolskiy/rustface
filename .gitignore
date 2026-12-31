@@ -4,3 +4,5 @@
 *.iml
 *.profile
 /faces.png
+/benchmarks/widerface/data/
+__pycache__/
