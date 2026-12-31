@@ -34,7 +34,7 @@ Rustface finds faces in images, and the position of the eyes, nose and mouth of 
 [YuNet](https://github.com/ShiqiYu/YuNet.train), a small neural network that is made to run on a CPU. The model is
 included, there is no unsafe code, and the only dependency is optional.
 
-Versions up to 0.2 use SeetaFace instead, which is faster but finds far fewer faces.
+Versions up to 0.2 use SeetaFace instead, which is up to 1.5 times as fast but finds far fewer faces.
 
 ## Usage
 
@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 * Faces have to be at least 10 to 20 pixels high. Enlarge the image first if you need to find smaller ones.
-* The time and memory that are needed are proportional to the number of pixels: about 400 MB for a photo of 12 megapixels.
+* The time and memory that are needed are proportional to the number of pixels: about 550 MB for a photo of 12 megapixels.
   Make large images smaller if you do not need to find small faces.
 * Use `set_score_threshold` to find more faces, at the cost of more false positives.
 
@@ -80,8 +80,8 @@ an Apple M1 Pro. These images are 1024 pixels wide.
 
 | | Easy | Medium | Hard | 1 thread | 8 threads |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rustface | 90.8 | 89.3 | 81.1 | 60 ms | 20 ms |
-| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 15 ms | 6 ms |
+| Rustface | 90.8 | 89.3 | 81.1 | 46 ms | 12 ms |
+| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 11 ms | 4 ms |
 | Rustface 0.2 (SeetaFace) | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
 
 There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).

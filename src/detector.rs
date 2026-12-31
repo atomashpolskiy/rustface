@@ -1,4 +1,5 @@
 use crate::network::{FeatureMap, Network};
+use crate::parallel::join;
 use crate::{FaceInfo, ImageData, Landmarks, Rectangle};
 
 const DEFAULT_SCORE_THRESHOLD: f32 = 0.8;
@@ -48,20 +49,29 @@ impl Detector {
 
     /// Find the faces in an image. Those with the highest score come first.
     pub fn detect(&self, image: &ImageData<'_>) -> Vec<FaceInfo> {
-        let mut faces = Vec::new();
-        self.detect_at_scale(image, 1.0, &mut faces);
-        non_maximum_suppression(faces)
+        non_maximum_suppression(self.detect_at_scale(image, 1.0))
     }
 
     /// `scale` is the size of the original image, relative to this one.
-    fn detect_at_scale(&self, image: &ImageData<'_>, scale: f32, faces: &mut Vec<FaceInfo>) {
-        for (output, stride) in self.network.apply(image).iter().zip([8.0, 16.0, 32.0]) {
-            self.decode(output, stride * scale, faces);
-        }
-        if image.width().min(image.height()) > MAX_SIZE {
-            let pixels = image.halve();
-            self.detect_at_scale(&image.with_half_size(&pixels), scale * 2.0, faces);
-        }
+    fn detect_at_scale(&self, image: &ImageData<'_>, scale: f32) -> Vec<FaceInfo> {
+        let (mut faces, larger_faces) = join(
+            || {
+                let mut faces = Vec::new();
+                for (output, stride) in self.network.apply(image).iter().zip([8.0, 16.0, 32.0]) {
+                    self.decode(output, stride * scale, &mut faces);
+                }
+                faces
+            },
+            || {
+                if image.width().min(image.height()) <= MAX_SIZE {
+                    return Vec::new();
+                }
+                let pixels = image.halve();
+                self.detect_at_scale(&image.with_half_size(&pixels), scale * 2.0)
+            },
+        );
+        faces.extend(larger_faces);
+        faces
     }
 
     fn decode(&self, output: &FeatureMap, stride: f32, faces: &mut Vec<FaceInfo>) {
