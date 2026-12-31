@@ -3,8 +3,9 @@
 Uses the YuNet neural network instead of SeetaFace. It finds far more faces: at the default thresholds, the part of the
 faces in the hard subset of WIDER FACE that is found increases from 19% to 59%, with about the same precision (97%).
 
-Detection takes up to 1.4 times as long for images at the same size, and needs 2 to 4 times as much memory. Use version
-0.2 if that is more important.
+It also looks for faces smaller than 40 pixels, which version 0.2 does not. That takes up to 1.4 times as long. Use
+`set_min_face_size(40)` if you do not need them: detection is then faster than that of version 0.2, and still more
+accurate. With this setting, small images need about 2 to 3 times as much memory as before, and large photos need less.
 
 **Breaking changes**
 * The model is included, so there is no need to load a file. `Detector::new` replaces `create_detector`,
@@ -15,7 +16,8 @@ Detection takes up to 1.4 times as long for images at the same size, and needs 2
 * Scores are numbers from 0 to 1, and `set_score_threshold` replaces `set_score_thresh`.
 * Rectangles consist of floating-point numbers, and are not square.
 * Requires Rust 1.93.
-* The default of `set_min_face_size` is 0 instead of 40. Values above 30 make detection faster.
+* The default of `set_min_face_size` is 0 instead of 20. Values above 30 make detection faster, instead of those above
+  40.
 * Removed the optional dependency on Rayon, and the feature `rayon`. Use `Detector::set_max_threads` instead of
   `RAYON_NUM_THREADS` or disabling the feature.
 * Removed the other settings of the detector, and the methods that modify a `FaceInfo` or `Rectangle`.

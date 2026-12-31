@@ -34,7 +34,8 @@ Rustface finds faces in images, and the position of the eyes, nose and mouth of 
 [YuNet](https://github.com/ShiqiYu/YuNet.train), a small neural network that is made to run on a CPU. The model is
 included, and the crate has no unsafe code and no dependencies.
 
-Versions up to 0.2 use SeetaFace instead, which is up to 1.4 times as fast but finds far fewer faces.
+Versions up to 0.2 use SeetaFace instead. It finds far fewer faces, and does not look for those smaller than 40 pixels.
+This version does so by default, which takes more time. With the same minimum size, it is [faster](#accuracy).
 
 ## Usage
 
@@ -78,12 +79,14 @@ cargo run --release --example image_demo assets/test/scientists.jpg
 Average precision (in %) on the [WIDER FACE](http://shuoyang1213.me/WIDERFACE/) validation set, and the time and memory
 per image on an Apple M1 Pro. These images are 1024 pixels wide.
 
-| | Easy | Medium | Hard | 1 thread | 8 threads | Memory |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Rustface | 90.8 | 89.3 | 81.1 | 43 ms | 10 ms | 14 MB |
-| Rustface 0.2 (SeetaFace) | 69.4 | 59.3 | 27.2 | 33 ms | 7 ms | 5 MB |
-| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 11 ms | 3 ms | 6 MB |
-| Rustface 0.2, images resized to 640 pixels | 61.3 | 40.0 | 16.7 | 11 ms | 3 ms | 2 MB |
+| | Smallest faces | Easy | Medium | Hard | 1 thread | 8 threads | Memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rustface 0.2 (SeetaFace) | 40 pixels | 69.4 | 59.3 | 27.2 | 33 ms | 7 ms | 5 MB |
+| Rustface, `set_min_face_size(40)` | 40 pixels | 93.2 | 68.8 | 28.8 | 28 ms | 6 ms | 8 MB |
+| **Rustface, default** | 10 to 20 pixels | 90.8 | 89.3 | 81.1 | 44 ms | 10 ms | 13 MB |
+
+Compare the first two rows to see the difference between the models, as both look for faces of the same size. Most of the
+faces in the hard subset are smaller than that, so only the default finds them.
 
 The memory is the most that detection uses at the same time with 8 threads, in addition to the image itself. Your
 operating system may show more, as programs often keep memory that they no longer use.
@@ -95,15 +98,16 @@ There is a [comparison with other detectors](https://github.com/atomashpolskiy/r
 The most effective way to make detection faster is to set the minimum size of the faces, using `set_min_face_size`. These
 are the time and memory for a photo of 12 megapixels on an Apple M1 Pro:
 
-| Minimum size | 1 thread | 8 threads | Memory |
-| ---: | ---: | ---: | ---: |
-| none (default) | 610 ms | 115 ms | 110 MB |
-| 40 pixels | 400 ms | 80 ms | 77 MB |
-| 60 pixels | 180 ms | 35 ms | 36 MB |
-| 120 pixels | 50 ms | 11 ms | 13 MB |
-| 240 pixels | 14 ms | 4 ms | 4 MB |
+| | Minimum size | 1 thread | 8 threads | Memory |
+| --- | ---: | ---: | ---: | ---: |
+| Rustface | none (default) | 610 ms | 115 ms | 74 MB |
+| Rustface | 40 pixels | 400 ms | 76 ms | 51 MB |
+| Rustface 0.2 | 40 pixels | 430 ms | 88 ms | 64 MB |
+| Rustface | 60 pixels | 180 ms | 36 ms | 28 MB |
+| Rustface | 120 pixels | 48 ms | 11 ms | 11 MB |
+| Rustface | 240 pixels | 13 ms | 4 ms | 4 MB |
 
-Version 0.2 has a default minimum of 40 pixels, and needs 430 ms, 90 ms and 64 MB.
+Fewer threads need less memory: with a single one, it is 15 MB without a minimum.
 
 Values up to 30 only leave out smaller faces. With higher ones, some of the faces that are not much larger than the
 minimum are not found: for a minimum of 60 pixels, 79% of the faces of at least that size in WIDER FACE are found, instead
