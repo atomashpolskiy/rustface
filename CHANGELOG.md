@@ -3,19 +3,27 @@
 Uses the YuNet neural network instead of SeetaFace. It finds far more faces: at the default thresholds, the part of the
 faces in the hard subset of WIDER FACE that is found increases from 19% to 59%, with about the same precision (97%).
 
-It also looks for faces smaller than 40 pixels, which version 0.2 does not. Use `set_min_face_size(40)` if you do not need
-them. The time compared to that of version 0.2, for the same image:
+It also looks for faces smaller than 40 pixels, which earlier versions do not. Use `set_min_face_size(40)` if you do not
+need them. This is how many times as fast detection is as in earlier versions, for the same image:
 
-| | Default | Faces from 40 pixels |
+| | 0.1.7 | 0.2.0 |
 | --- | ---: | ---: |
-| Apple M1 Pro, images of 1024 pixels and up | 1.3 to 1.4 | 0.9 |
-| x86 | 1.2 to 2.5 | 0.6 to 1.5 |
-| x86, compiled with `-C target-cpu=x86-64-v3` | 0.6 to 1.2 | 0.3 to 0.8 |
+| **Default** | | |
+| x86 | 2.6 to 10 | 0.4 to 0.8 |
+| x86, compiled with `-C target-cpu=x86-64-v3` | 6 to 22 | 0.8 to 1.7 |
+| Apple M1 Pro | 3.7 to 40 | 0.7 |
+| **Faces from 40 pixels** | | |
+| x86 | 4.5 to 20 | 0.7 to 1.7 |
+| x86, compiled with `-C target-cpu=x86-64-v3` | 9 to 40 | 1.3 to 3.2 |
+| Apple M1 Pro | 5.5 to 60 | 1.1 to 1.2 |
 
-If you upgrade and use x86 CPUs, compile your program for `x86-64-v3` to avoid most of the slowdown. The README explains
-how.
+The difference with 0.1.7 is the largest if you use multiple threads, which is the default.
 
-With a minimum of 40 pixels, small images need about 2 to 3 times as much memory as before, and large photos need less.
+If you upgrade from 0.2.0 and use x86 CPUs, compile your program for `x86-64-v3` to avoid most of the slowdown. This is
+also worth it if you upgrade from 0.1.7. The README explains how.
+
+Detection needs less memory than in 0.1.7. Compared to 0.2.0 with a minimum of 40 pixels, it needs about 2 to 3 times as
+much for small images, and less for large photos.
 
 **Breaking changes**
 * The model is included, so there is no need to load a file. `Detector::new` replaces `create_detector`,
