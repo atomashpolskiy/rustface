@@ -34,7 +34,7 @@ Rustface finds faces in images, and the position of the eyes, nose and mouth of 
 [YuNet](https://github.com/ShiqiYu/YuNet.train), a small neural network that is made to run on a CPU. The model is
 included, and the crate has no unsafe code and no dependencies.
 
-Versions up to 0.2 use SeetaFace instead, which is up to 1.3 times as fast but finds far fewer faces.
+Versions up to 0.2 use SeetaFace instead, which is up to 1.4 times as fast but finds far fewer faces.
 
 ## Usage
 
@@ -75,31 +75,35 @@ cargo run --release --example image_demo assets/test/scientists.jpg
 
 ## Accuracy
 
-Average precision (in %) on the [WIDER FACE](http://shuoyang1213.me/WIDERFACE/) validation set, and the time per image on
-an Apple M1 Pro. These images are 1024 pixels wide.
+Average precision (in %) on the [WIDER FACE](http://shuoyang1213.me/WIDERFACE/) validation set, and the time and memory
+per image on an Apple M1 Pro. These images are 1024 pixels wide.
 
-| | Easy | Medium | Hard | 1 thread | 8 threads |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rustface | 90.8 | 89.3 | 81.1 | 44 ms | 10 ms |
-| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 11 ms | 3 ms |
-| Rustface 0.2 (SeetaFace) | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
+| | Easy | Medium | Hard | 1 thread | 8 threads | Memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rustface | 90.8 | 89.3 | 81.1 | 43 ms | 10 ms | 14 MB |
+| Rustface 0.2 (SeetaFace) | 69.4 | 59.3 | 27.2 | 33 ms | 7 ms | 5 MB |
+| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 11 ms | 3 ms | 6 MB |
+| Rustface 0.2, images resized to 640 pixels | 61.3 | 40.0 | 16.7 | 11 ms | 3 ms | 2 MB |
+
+The memory is the most that detection uses at the same time with 8 threads, in addition to the image itself. Your
+operating system may show more, as programs often keep memory that they no longer use.
 
 There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).
 
 ## Performance
 
 The most effective way to make detection faster is to set the minimum size of the faces, using `set_min_face_size`. These
-are the time and total memory use of a program for a photo of 12 megapixels on an Apple M1 Pro:
+are the time and memory for a photo of 12 megapixels on an Apple M1 Pro:
 
 | Minimum size | 1 thread | 8 threads | Memory |
 | ---: | ---: | ---: | ---: |
-| none (default) | 610 ms | 115 ms | 120 MB |
-| 40 pixels | 400 ms | 78 ms | 90 MB |
-| 60 pixels | 180 ms | 35 ms | 80 MB |
-| 120 pixels | 50 ms | 11 ms | 75 MB |
-| 240 pixels | 14 ms | 4 ms | 75 MB |
+| none (default) | 610 ms | 115 ms | 110 MB |
+| 40 pixels | 400 ms | 80 ms | 77 MB |
+| 60 pixels | 180 ms | 35 ms | 36 MB |
+| 120 pixels | 50 ms | 11 ms | 13 MB |
+| 240 pixels | 14 ms | 4 ms | 4 MB |
 
-Loading the photo takes 75 MB by itself.
+Version 0.2 has a default minimum of 40 pixels, and needs 430 ms, 90 ms and 64 MB.
 
 Values up to 30 only leave out smaller faces. With higher ones, some of the faces that are not much larger than the
 minimum are not found: for a minimum of 60 pixels, 79% of the faces of at least that size in WIDER FACE are found, instead
