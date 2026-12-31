@@ -26,6 +26,16 @@ const MAX_CHANNELS: usize = 64;
 /// additions.
 const PIXELS: usize = 4;
 
+/// The same for pointwise convolutions. Without AVX, the sums for 4 pixels need all 16 registers of x86 CPUs.
+const POINTWISE_PIXELS: usize = if cfg!(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "avx")
+)) {
+    2
+} else {
+    PIXELS
+};
+
 /// The number of multiplications that is worth involving another thread for, which takes in the order of 20 microseconds.
 const MIN_WORK_PER_THREAD: usize = 1 << 19;
 
@@ -217,9 +227,9 @@ impl Layer {
     /// `C` is the number of channels of the input. As a constant, it allows the compiler to leave out bounds checks.
     fn pointwise_channels<const C: usize>(&self, input: &[Block], output: &mut [HalfBlock]) {
         let input = input.as_flattened().as_chunks::<C>().0;
-        let end = input.len() - input.len() % PIXELS;
-        for x in (0..end).step_by(PIXELS) {
-            self.pointwise_pixels::<C, PIXELS>(input, output, x);
+        let end = input.len() - input.len() % POINTWISE_PIXELS;
+        for x in (0..end).step_by(POINTWISE_PIXELS) {
+            self.pointwise_pixels::<C, POINTWISE_PIXELS>(input, output, x);
         }
         for x in end..input.len() {
             self.pointwise_pixels::<C, 1>(input, output, x);
