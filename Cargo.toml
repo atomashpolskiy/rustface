@@ -11,6 +11,8 @@ license = "BSD-2-Clause"
 exclude = [
     "/.github",
     "/assets",
+    "/benchmarks",
+    "/examples/widerface.rs",
     "/tests",
 ]
 edition = "2024"

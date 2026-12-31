@@ -1,0 +1,100 @@
+# WIDER FACE benchmark
+
+Compares the accuracy and speed of Rustface with those of other face detectors, on the 3226 images of the
+[WIDER FACE](http://shuoyang1213.me/WIDERFACE/) validation set.
+
+## Results
+
+Average precision (AP, in %) at an overlap of at least 0.5, and the time per image on the CPU of an Apple M1 Pro.
+Images are 1024 pixels wide. They are used at that size, or resized to fit in 640x640 pixels.
+
+| Detector | Parameters | Image size | Easy | Medium | Hard | 1 thread | 8 threads |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| **Rustface** | | 640 | 61.3 | 40.0 | 16.7 | 11 ms | 3 ms |
+| **Rustface** | | original | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
+| **Rustface** | | enlarged 2x | 69.2 | 65.6 | 40.7 | 133 ms | 28 ms |
+| OpenCV Haar cascade | | original | 42.9 | 38.3 | 19.0 | 230 ms | 52 ms |
+| YuNet | 0.05 M | 640 | 87.7 | 83.8 | 60.5 | 16 ms | 8 ms |
+| YuNet | 0.05 M | original | 88.8 | 87.2 | 77.4 | 49 ms | 19 ms |
+| SCRFD-500M | 0.6 M | 640 | 90.5 | 88.1 | 68.3 | 33 ms | |
+| RetinaFace MobileNet-0.25 | 0.4 M | 640 | 89.2 | 83.0 | 54.4 | 37 ms | |
+| SCRFD-1G | 0.6 M | 640 | 92.4 | 90.6 | 74.6 | 57 ms | |
+| YOLO11n | 2.6 M | 640 | 93.8 | 91.7 | 80.2 | 105 ms | |
+| SCRFD-2.5G | 0.8 M | 640 | 93.3 | 91.6 | 76.8 | 117 ms | |
+
+Too slow for most uses on a CPU:
+
+| Detector | Parameters | Image size | Easy | Medium | Hard | 1 thread |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| SCRFD-10G | 4.2 M | 640 | 95.0 | 93.6 | 82.4 | 0.35 s |
+| RetinaFace ResNet-50 | 27.3 M | 640 | 94.2 | 90.8 | 66.5 | 1.0 s |
+| SCRFD-34G | 9.8 M | 640 | 96.1 | 94.9 | 85.3 | 1.1 s |
+| YOLO11x | 56.8 M | 640 | 96.2 | 95.2 | 87.9 | 2.3 s |
+
+The highest AP for hard on the [official leaderboard](http://shuoyang1213.me/WIDERFACE/WiderFace_Results.html) is that of
+MogFace: 97.1 / 96.6 / 93.8.
+
+Times exclude decoding and resizing the image, and vary by about 10%. YuNet and the Haar cascade run on OpenCV, and the
+others on ONNX Runtime. Times of the latter with 8 threads varied too much to include them.
+
+### Recall by size of the face
+
+The part of the faces of the hard subset that is found, with one false positive in 10 images:
+
+| Height in pixels | 10-20 | 20-40 | 40-80 | 80-160 | 160 and up |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rustface, original | 0% | 15% | 54% | 67% | 75% |
+| Rustface, enlarged 2x | 3% | 35% | 57% | 64% | 73% |
+| YuNet, original | 18% | 56% | 77% | 84% | 86% |
+
+With the default threshold of 3.85, Rustface has a precision of 98% and a recall of 19% for the hard subset, at the
+original size.
+
+Rustface returns squares, while the annotated boxes are taller than they are wide. This hardly matters: requiring an
+overlap of 0.3 instead of 0.5 adds 2 to 3 points.
+
+## Comparison with published results
+
+| Detector | Measured | Published |
+| --- | --- | --- |
+| SCRFD-500M | 90.5 / 88.1 / 68.3 | [90.6 / 88.1 / 68.5](https://github.com/deepinsight/insightface/tree/master/detection/scrfd) |
+| SCRFD-34G | 96.1 / 94.9 / 85.3 | [96.1 / 94.9 / 85.3](https://github.com/deepinsight/insightface/tree/master/detection/scrfd) |
+| YOLO11x | 96.2 / 95.2 / 87.9 | [96.3 / 95.2 / 88.0](https://huggingface.co/AdamCodd/YOLOv11x-face-detection) |
+| YuNet, original | 88.8 / 87.2 / 77.4 | [88.4 / 86.6 / 75.0](https://huggingface.co/opencv/face_detection_yunet), image size not stated |
+
+Published results are often for multiple scales, which can not be compared with the ones above. For example, SCRFD-10G is
+listed with an AP for hard of [90.8](https://arxiv.org/abs/2610.05865) in that case, instead of 83 at 640 pixels.
+
+## Licenses
+
+`download.sh` downloads the following files, which are not part of this repository or the crate:
+
+| | License |
+| --- | --- |
+| WIDER FACE | CC BY-NC-ND 4.0 |
+| YuNet, RetinaFace | MIT |
+| SCRFD | Non-commercial research only, according to its [authors](https://github.com/deepinsight/insightface#license). The repository with the ONNX files says Apache 2.0. |
+| YOLO | AGPL 3.0, according to the ONNX files. The repositories say Apache 2.0 (YOLO11x) and GPL 3.0 (YOLO11n). |
+
+All weights were trained on WIDER FACE, which is for non-commercial use. It is not clear if that affects their license.
+
+## Usage
+
+Requires [uv](https://docs.astral.sh/uv/). From the root of the repository:
+
+```sh
+benchmarks/widerface/download.sh
+
+IMAGES=benchmarks/widerface/data/val/WIDER_val/images
+PREDICTIONS=benchmarks/widerface/data/predictions
+cargo run --release --example widerface model/seeta_fd_frontal_v1.0.bin $IMAGES $PREDICTIONS/rustface@original
+uv run benchmarks/widerface/detect_onnx.py yunet@original scrfd_500m@640
+uv run benchmarks/widerface/evaluate.py $PREDICTIONS/*
+```
+
+To measure the time per image:
+
+```sh
+RAYON_NUM_THREADS=1 cargo run --release --example widerface -- --time model/seeta_fd_frontal_v1.0.bin $IMAGES 60
+uv run benchmarks/widerface/detect_onnx.py --threads 1 --time 60 yunet@original
+```
