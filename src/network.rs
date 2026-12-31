@@ -1,6 +1,7 @@
 //! The YuNet neural network.
 
 use std::ops::Range;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::FaceInfo;
 use crate::image_data::Image;
@@ -49,11 +50,10 @@ pub enum TaskResult {
 }
 
 /// The output of a layer. All channels of a pixel are adjacent.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct FeatureMap {
     rows: Rows,
     width: usize,
-    height: usize,
     /// The number of blocks for each pixel.
     depth: usize,
 }
@@ -344,7 +344,7 @@ impl Layer {
 }
 
 /// The input of a series of steps.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Source<'a> {
     Image(&'a ImageConvolution, Image<'a>),
     Map(FeatureMap),
@@ -360,22 +360,38 @@ impl Source<'_> {
                 let size = |length: usize| length.next_multiple_of(MAX_STRIDE) / 2;
                 [size(image.width()), size(image.height()), 1]
             }
-            Source::Map(map) | Source::Sum(map, _) => [map.width, map.height, map.depth],
+            Source::Map(map) | Source::Sum(map, _) => [map.width, map.rows.count(), map.depth],
+        }
+    }
+
+    /// The rows of the image, or of the map that has the same size.
+    fn rows(&self) -> &Rows {
+        match self {
+            Source::Image(_, image) => image.rows(),
+            Source::Map(map) | Source::Sum(map, _) => &map.rows,
+        }
+    }
+
+    /// Which of these are needed for some rows.
+    fn input_rows(&self, rows: Range<usize>) -> Range<usize> {
+        match self {
+            Source::Image(_, image) => {
+                // The rows below the image are black.
+                let end = (2 * rows.end).min(image.height());
+                (2 * rows.start).saturating_sub(1).min(end)..end
+            }
+            Source::Map(_) | Source::Sum(..) => rows,
         }
     }
 
     /// The tasks that compute what is needed for some rows.
-    fn tasks(&self, rows: &Range<usize>) -> impl Iterator<Item = usize> + use<> {
+    fn tasks(&self, rows: Range<usize>) -> impl Iterator<Item = usize> + use<> {
+        let input_rows = self.input_rows(rows.clone());
         let (tasks, other_tasks) = match self {
-            Source::Image(_, image) => {
-                // The rows below the image are black, and do not need a task.
-                let end = (2 * rows.end).min(image.height());
-                let start = (2 * rows.start).saturating_sub(1).min(end);
-                (image.tasks(start..end), 0..0)
-            }
-            Source::Map(map) => (map.rows.tasks(rows.clone()), 0..0),
+            Source::Image(_, image) => (image.tasks(input_rows), 0..0),
+            Source::Map(map) => (map.rows.tasks(input_rows), 0..0),
             Source::Sum(map, smaller) => (
-                map.rows.tasks(rows.clone()),
+                map.rows.tasks(input_rows),
                 smaller.rows.tasks(rows.start / 2..rows.end.div_ceil(2)),
             ),
         };
@@ -541,9 +557,8 @@ fn add_row<'a>(
     }
 }
 
-/// Add tasks that each apply some steps to some rows. Only the results of the last step are stored completely. The rows
-/// of the others are used right away, which needs far less memory. `finish` gets the results, with the index of the
-/// first row.
+/// Add tasks that each apply some steps to some rows. Only the results of the last step are stored. The rows of the
+/// others are used right away, which needs far less memory. `finish` gets the results, with the index of the first row.
 fn add_tasks<'a>(
     tasks: &mut Tasks<'a, TaskResult>,
     source: Source<'a>,
@@ -555,53 +570,74 @@ fn add_tasks<'a>(
         sizes.push(step.output_size(sizes[sizes.len() - 1]));
     }
     let [width, height, depth] = sizes[steps.len()];
-    let map = FeatureMap {
-        rows: tasks.divide(height),
-        width,
-        height,
-        depth,
+    // The rows of the source that are needed for some rows of the output
+    let source_rows = |rows| {
+        let steps = steps.iter().zip(&sizes).rev();
+        steps.fold(rows, |rows, (step, size)| step.input_rows(&rows, size[1]))
     };
+    let rows = source
+        .rows()
+        .divide_output(height, tasks.next_index(), |rows| {
+            source.input_rows(source_rows(rows))
+        });
     let stride = width * depth;
-    for output_rows in map.rows.split() {
-        let first_row = output_rows.start;
-        let output_len = stride * output_rows.len();
+    for band in rows.bands() {
+        let band_rows = band[0].start..band[band.len() - 1].end;
+        let mut next_source_row = source_rows(band_rows.clone()).start;
+
         // For each step, the size of the input and the rows of the output
         let mut plan = Vec::new();
-        let mut rows = output_rows;
+        let mut step_rows = band_rows.clone();
         for (step, size) in steps.iter().zip(&sizes).rev() {
-            let input_rows = step.input_rows(&rows, size[1]);
-            plan.push((step, *size, rows));
-            rows = input_rows;
+            let input_rows = step.input_rows(&step_rows, size[1]);
+            plan.push((step, *size, step_rows));
+            step_rows = input_rows;
         }
-        tasks.add(source.tasks(&rows), move |results| {
-            let mut running: Vec<_> = plan
-                .iter()
-                .rev()
-                .map(|(step, size, rows)| RunningStep::new(step, *size, rows))
-                .collect();
-            let mut data = vec![[0.0; LANES]; output_len];
-            let mut output = data.chunks_exact_mut(stride);
-            let mut buffer = Vec::new();
-            for y in rows {
-                let row = source.row(results, y, &mut buffer);
-                add_row(&mut running, Some(row), &mut output);
-            }
-            for i in 0..running.len() {
-                if running[i].ends_at_border {
-                    add_row(&mut running[i..], None, &mut output);
+        // The tasks of the band use these one after the other.
+        let running = Arc::new(LazyLock::new(move || {
+            let steps = plan.iter().rev();
+            let steps = steps.map(|(step, size, rows)| RunningStep::new(step, *size, rows));
+            Mutex::new(steps.collect::<Vec<_>>())
+        }));
+
+        let mut previous = None;
+        for output_rows in band {
+            let rows = next_source_row..source_rows(output_rows.clone()).end;
+            next_source_row = rows.end;
+            let inputs = source.tasks(rows.clone());
+            let source = source.clone();
+            let running = Arc::clone(&running);
+            let is_last = output_rows.end == band_rows.end;
+            let index = tasks.next_index();
+            tasks.add(previous, inputs, move |results| {
+                let mut running = running.lock().unwrap();
+                let mut data = vec![[0.0; LANES]; stride * output_rows.len()];
+                let mut output = data.chunks_exact_mut(stride);
+                let mut buffer = Vec::new();
+                for y in rows {
+                    let row = source.row(results, y, &mut buffer);
+                    add_row(&mut running, Some(row), &mut output);
                 }
-            }
-            finish(data, first_row)
-        });
+                if is_last {
+                    for i in 0..running.len() {
+                        if running[i].ends_at_border {
+                            add_row(&mut running[i..], None, &mut output);
+                        }
+                    }
+                }
+                finish(data, output_rows.start)
+            });
+            previous = Some(index);
+        }
     }
-    map
+    FeatureMap { rows, width, depth }
 }
 
 pub struct Network {
     first: ImageConvolution,
     /// The numbers are the strides of the outputs: the distance in the image between adjacent pixels.
     backbone_4: Vec<Step>,
-    /// These are two groups of steps, as adjacent tasks would compute more of the same rows if they did all of them at
+    /// These are two groups of steps, as adjacent bands would compute more of the same rows if they did all of them at
     /// once.
     backbone_8: [Vec<Step>; 2],
     backbone_16: Vec<Step>,
@@ -668,12 +704,12 @@ impl Network {
         let stride_4 = add(Source::Image(&self.first, image), &self.backbone_4);
         let stride_8 = add(Source::Map(stride_4), &self.backbone_8[0]);
         let stride_8 = add(Source::Map(stride_8), &self.backbone_8[1]);
-        let stride_16 = add(Source::Map(stride_8), &self.backbone_16);
-        let stride_32 = add(Source::Map(stride_16), &self.backbone_32);
+        let stride_16 = add(Source::Map(stride_8.clone()), &self.backbone_16);
+        let stride_32 = add(Source::Map(stride_16.clone()), &self.backbone_32);
         let stride_32 = add(Source::Map(stride_32), &self.neck_32);
-        let stride_16 = add(Source::Sum(stride_16, stride_32), &self.neck_16);
+        let stride_16 = add(Source::Sum(stride_16, stride_32.clone()), &self.neck_16);
 
-        let stride_8 = Source::Sum(stride_8, stride_16);
+        let stride_8 = Source::Sum(stride_8, stride_16.clone());
         for (source, steps, stride) in [
             (stride_8, &self.neck_and_head_8, 8),
             (Source::Map(stride_16), &self.head_16, 16),

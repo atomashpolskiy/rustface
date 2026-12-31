@@ -91,15 +91,17 @@ impl Detector {
         let threads = self.threads.min(1 + pixels as usize / PIXELS_PER_THREAD);
         let mut tasks = Tasks::new(threads);
 
-        let mut image = Image::Original(*image);
+        let mut image = Image::new(*image, &tasks);
         if first_factor > 1.0 {
             image = image.shrink(&mut tasks, first_factor);
         }
         // Each with the size of the original image relative to it
         let mut images = vec![(image, first_factor)];
-        while image.width().min(image.height()) > MAX_SIZE {
-            image = image.shrink(&mut tasks, 2.0);
-            images.push((image, images[images.len() - 1].1 * 2.0));
+        while let Some((image, scale)) = images.last()
+            && image.width().min(image.height()) > MAX_SIZE
+        {
+            let smaller = image.shrink(&mut tasks, 2.0);
+            images.push((smaller, scale * 2.0));
         }
         // Tasks that are added last go first. Those for the largest image take most of the time.
         for (image, scale) in images.into_iter().rev() {
