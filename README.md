@@ -91,7 +91,7 @@ faces in the hard subset are smaller than that, so only the default finds them.
 The memory is the most that detection uses at the same time with 8 threads, in addition to the image itself. Your
 operating system may show more, as programs often keep memory that they no longer use.
 
-On x86 CPUs, this version is only faster than version 0.2 with the right [build settings](#x86-cpus).
+On x86 CPUs, the [build settings](#x86-cpus) determine whether this version is faster than version 0.2.
 
 There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).
 
