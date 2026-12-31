@@ -3,9 +3,16 @@
 Uses the YuNet neural network instead of SeetaFace. It finds far more faces: at the default thresholds, the part of the
 faces in the hard subset of WIDER FACE that is found increases from 19% to 59%, with about the same precision (97%).
 
-It also looks for faces smaller than 40 pixels, which version 0.2 does not. That takes up to 1.4 times as long. Use
-`set_min_face_size(40)` if you do not need them: detection is then faster than that of version 0.2, and still more
-accurate. With this setting, small images need about 2 to 3 times as much memory as before, and large photos need less.
+It also looks for faces smaller than 40 pixels, which version 0.2 does not. Use `set_min_face_size(40)` if you do not need
+them. The time compared to that of version 0.2, for the same image:
+
+| | Default | Faces from 40 pixels |
+| --- | ---: | ---: |
+| Apple M1 Pro, images of 1024 pixels and up | 1.3 to 1.4 | 0.9 |
+| x86 | 1.2 to 2.5 | 0.6 to 1.5 |
+| x86, compiled with `-C target-cpu=x86-64-v3` | 0.6 to 1.2 | 0.3 to 0.8 |
+
+With a minimum of 40 pixels, small images need about 2 to 3 times as much memory as before, and large photos need less.
 
 **Breaking changes**
 * The model is included, so there is no need to load a file. `Detector::new` replaces `create_detector`,
