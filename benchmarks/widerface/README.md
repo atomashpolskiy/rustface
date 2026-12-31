@@ -57,6 +57,19 @@ The part of the faces of the hard subset that is found, with one false positive 
 With the default threshold of 0.8, Rustface has a precision of 97% and a recall of 59% for the hard subset, at the
 original size. Those of version 0.2 are 98% and 19%.
 
+### Minimum size of the faces
+
+The effect of `set_min_face_size` at the original size of the images, with the default threshold. The recall and precision
+are those for faces of at least the minimum size, in the hard subset. Without a minimum, smaller faces are left out
+afterwards.
+
+| Minimum | Recall | Precision | Recall without minimum | 1 thread | 8 threads |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| none | | | | 46 ms | 13 ms |
+| 40 | 78.7% | 98.2% | 79.9% | 28 ms | 9 ms |
+| 60 | 79.1% | 98.6% | 81.7% | 11 ms | 4 ms |
+| 120 | 78.5% | 99.3% | 83.9% | 3 ms | 2 ms |
+
 ## Comparison with published results
 
 | Detector | Measured | Published |

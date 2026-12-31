@@ -59,8 +59,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 * Faces have to be at least 10 to 20 pixels high. Enlarge the image first if you need to find smaller ones.
-* The time and memory that are needed are proportional to the number of pixels: about 550 MB for a photo of 12 megapixels.
-  Make large images smaller if you do not need to find small faces.
+* The time and memory that are needed are proportional to the number of pixels: up to about 700 MB for a photo of 12
+  megapixels. Use `set_min_face_size` if you do not need to find small faces, as this makes detection
+  [much faster](#performance).
 * Use `set_score_threshold` to find more faces, at the cost of more false positives.
 
 See the [documentation](https://docs.rs/rustface) for more information.
@@ -87,6 +88,21 @@ an Apple M1 Pro. These images are 1024 pixels wide.
 There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).
 
 ## Performance
+
+The most effective way to make detection faster is to set the minimum size of the faces, using `set_min_face_size`. These
+are the time and memory for a photo of 12 megapixels on an Apple M1 Pro:
+
+| Minimum size | 1 thread | 8 threads | Memory |
+| ---: | ---: | ---: | ---: |
+| none (default) | 690 ms | 160 ms | 700 MB |
+| 40 pixels | 435 ms | 105 ms | 430 MB |
+| 60 pixels | 190 ms | 55 ms | 210 MB |
+| 120 pixels | 50 ms | 14 ms | 80 MB |
+| 240 pixels | 14 ms | 8 ms | 75 MB |
+
+Values up to 30 only leave out smaller faces. With higher ones, some of the faces that are not much larger than the
+minimum are not found: for a minimum of 60 pixels, 79% of the faces of at least that size in WIDER FACE are found, instead
+of 82%.
 
 Multiple threads are used by default, by means of [Rayon](https://github.com/rayon-rs/rayon). Set `RAYON_NUM_THREADS` to
 limit their number, or disable the default features of this crate to use a single thread and have no dependencies at all.
