@@ -11,10 +11,15 @@ const MAX_OVERLAP: f32 = 0.45;
 /// larger are also searched at half the size, repeatedly.
 const MAX_SIZE: u32 = 480;
 
+/// If the minimum size of the faces is larger than this, the image is made smaller such that it becomes this. The network
+/// can find faces of 10 pixels, but misses many of those below about 30 pixels.
+const MIN_RELIABLE_FACE_SIZE: f32 = 30.0;
+
 /// Finds faces in images. A detector can be shared between threads.
 pub struct Detector {
     network: Network,
     score_threshold: f32,
+    min_face_size: u32,
 }
 
 impl Default for Detector {
@@ -29,6 +34,7 @@ impl Detector {
         Detector {
             network: Network::new(),
             score_threshold: DEFAULT_SCORE_THRESHOLD,
+            min_face_size: 0,
         }
     }
 
@@ -47,9 +53,39 @@ impl Detector {
         self.score_threshold = threshold;
     }
 
+    /// Set the minimum size of the faces to return, in pixels. This is the largest of the width and height of the
+    /// rectangle around a face. The default is 0.
+    ///
+    /// Values above 30 make detection faster, as they allow for making the image smaller: about 4 times for a value of
+    /// 60, and more than 10 times for 120. Some faces that are not much larger than the minimum are not found because of
+    /// this.
+    pub fn set_min_face_size(&mut self, size: u32) {
+        self.min_face_size = size;
+    }
+
     /// Find the faces in an image. Those with the highest score come first.
     pub fn detect(&self, image: &ImageData<'_>) -> Vec<FaceInfo> {
-        non_maximum_suppression(self.detect_at_scale(image, 1.0))
+        let min_size = self.min_face_size as f32;
+        let factor = min_size / MIN_RELIABLE_FACE_SIZE;
+        let faces = if factor > 1.0 {
+            self.detect_in_smaller_image(image, factor, factor)
+        } else {
+            self.detect_at_scale(image, 1.0)
+        };
+        let mut faces = non_maximum_suppression(faces);
+        faces.retain(|face| face.bbox.width.max(face.bbox.height) >= min_size);
+        faces
+    }
+
+    /// `scale` is the size of the original image, relative to the smaller one.
+    fn detect_in_smaller_image(
+        &self,
+        image: &ImageData<'_>,
+        factor: f32,
+        scale: f32,
+    ) -> Vec<FaceInfo> {
+        let pixels = image.shrink(factor);
+        self.detect_at_scale(&image.with_smaller_size(&pixels, factor), scale)
     }
 
     /// `scale` is the size of the original image, relative to this one.
@@ -66,8 +102,7 @@ impl Detector {
                 if image.width().min(image.height()) <= MAX_SIZE {
                     return Vec::new();
                 }
-                let pixels = image.halve();
-                self.detect_at_scale(&image.with_half_size(&pixels), scale * 2.0)
+                self.detect_in_smaller_image(image, 2.0, scale * 2.0)
             },
         );
         faces.extend(larger_faces);

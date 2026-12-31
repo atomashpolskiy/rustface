@@ -1,10 +1,11 @@
 //! Runs the detector on the WIDER FACE validation set, for the benchmark in `benchmarks/widerface`.
 //!
-//! Usage: widerface <images-dir> <output-dir> [max-side | xFACTOR]
-//!        widerface --time <images-dir> <number-of-images> [max-side | xFACTOR]
+//! Usage: widerface <images-dir> <output-dir> [max-side | xFACTOR | minSIZE]
+//!        widerface --time <images-dir> <number-of-images> [max-side | xFACTOR | minSIZE]
 //!
 //! Images are used at their original size by default. They can also be resized to fit in a square of
-//! `max-side` pixels, or by a factor, such as `x2`. Predictions refer to the original image.
+//! `max-side` pixels, or by a factor, such as `x2`. Predictions refer to the original image. A value such as `min60` sets
+//! the minimum size of the faces.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -25,17 +26,31 @@ enum Size {
     Original,
     MaxSide(u32),
     Factor(f32),
+    MinFace(u32),
 }
 
 impl Size {
     fn parse(arg: Option<&str>) -> Result<Self> {
         Ok(match arg {
             None => Size::Original,
-            Some(arg) => match arg.strip_prefix('x') {
-                Some(factor) => Size::Factor(factor.parse()?),
-                None => Size::MaxSide(arg.parse()?),
-            },
+            Some(arg) => {
+                if let Some(factor) = arg.strip_prefix('x') {
+                    Size::Factor(factor.parse()?)
+                } else if let Some(size) = arg.strip_prefix("min") {
+                    Size::MinFace(size.parse()?)
+                } else {
+                    Size::MaxSide(arg.parse()?)
+                }
+            }
         })
+    }
+
+    fn detector(self) -> Detector {
+        let mut detector = Detector::new();
+        if let Size::MinFace(size) = self {
+            detector.set_min_face_size(size);
+        }
+        detector
     }
 
     /// Load an image, and return it with the factor by which it was resized.
@@ -43,7 +58,7 @@ impl Size {
         let image = image::open(path)?.to_rgb8();
         let (width, height) = image.dimensions();
         let factor = match self {
-            Size::Original => return Ok((image, 1.0)),
+            Size::Original | Size::MinFace(_) => return Ok((image, 1.0)),
             Size::MaxSide(side) => side as f32 / width.max(height) as f32,
             Size::Factor(factor) => factor,
         };
@@ -57,21 +72,25 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["--time", images, count, ref size @ ..] => time(
-            &Detector::new(),
-            &list_images(Path::new(images))?,
-            count.parse()?,
-            Size::parse(size.first().copied())?,
-        ),
+        ["--time", images, count, ref size @ ..] => {
+            let size = Size::parse(size.first().copied())?;
+            time(
+                &size.detector(),
+                &list_images(Path::new(images))?,
+                count.parse()?,
+                size,
+            )
+        }
         [images, output, ref size @ ..] => {
+            let size = Size::parse(size.first().copied())?;
+            let mut detector = size.detector();
             // Nearly all detections are needed for a complete precision-recall curve.
-            let mut detector = Detector::new();
             detector.set_score_threshold(0.02);
             predict(
                 &detector,
                 &list_images(Path::new(images))?,
                 Path::new(output),
-                Size::parse(size.first().copied())?,
+                size,
             )
         }
         _ => Err("see the source of this example for its usage".into()),

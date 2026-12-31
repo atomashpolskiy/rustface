@@ -201,11 +201,14 @@ fn a_detector_can_be_reused_for_images_of_different_sizes() {
 
 #[test]
 fn small_and_blank_images_do_not_contain_faces() {
-    let detector = Detector::new();
-    for (width, height) in [(1, 1), (1, 100), (33, 2), (32, 32), (200, 150)] {
-        for color in [0, 127, 255] {
-            let image = RgbImage::from_pixel(width, height, image::Rgb([color; 3]));
-            assert_eq!(detect(&detector, &image), []);
+    let mut detector = Detector::new();
+    for min_face_size in [0, 50, 1000] {
+        detector.set_min_face_size(min_face_size);
+        for (width, height) in [(1, 1), (1, 100), (33, 2), (32, 32), (200, 150)] {
+            for color in [0, 127, 255] {
+                let image = RgbImage::from_pixel(width, height, image::Rgb([color; 3]));
+                assert_eq!(detect(&detector, &image), []);
+            }
         }
     }
 }
@@ -221,6 +224,33 @@ fn score_threshold_is_respected() {
 
     detector.set_score_threshold(1.0);
     assert_eq!(detect(&detector, &image), []);
+}
+
+#[test]
+fn min_face_size_is_respected() {
+    let image = load("apollo11.png");
+    let (width, height) = (4 * image.width(), 4 * image.height());
+    let image = imageops::resize(&image, width, height, imageops::FilterType::Triangle);
+    let mut detector = Detector::new();
+    let all_faces = detect(&detector, &image);
+
+    // The heights are 292, 270 and 270 pixels.
+    for (min_size, count) in [(20, 3), (100, 3), (240, 3), (350, 0), (100_000, 0)] {
+        detector.set_min_face_size(min_size);
+        let faces = detect(&detector, &image);
+        assert_eq!(faces.len(), count, "faces of at least {min_size} pixels");
+        for face in faces {
+            assert!(face.bbox().height() >= min_size as f32);
+            let nose = face.landmarks().nose;
+            assert!(
+                all_faces.iter().any(|other| {
+                    let other = other.landmarks().nose;
+                    (nose.0 - other.0).hypot(nose.1 - other.1) < 25.0
+                }),
+                "nose at {nose:?} with a minimum of {min_size}, expected {all_faces:#?}"
+            );
+        }
+    }
 }
 
 #[test]

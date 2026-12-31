@@ -1,3 +1,8 @@
+use crate::parallel::for_each_chunk;
+
+/// The number of bytes to resize that is worth involving another thread for.
+const MIN_BYTES_PER_THREAD: usize = 1 << 17;
+
 /// The pixels of an image.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageData<'a> {
@@ -70,29 +75,49 @@ impl<'a> ImageData<'a> {
         &self.data[y * self.stride()..][..self.stride()]
     }
 
-    /// Returns the pixels of the image at half the size, by averaging groups of 2x2 pixels. If a side is odd, the last
-    /// row or column is not used.
-    pub(crate) fn halve(&self) -> Vec<u8> {
+    /// The size after making the image smaller by a factor. Pixels at the right and bottom that do not add up to a whole
+    /// pixel are left out.
+    fn smaller_size(&self, factor: f32) -> (u32, u32) {
+        let divide = |length: u32| ((length as f32 / factor) as u32).max(1);
+        (divide(self.width), divide(self.height))
+    }
+
+    /// Returns the pixels of the image after making it smaller by a factor of at least 1. Each of them is the average of
+    /// the area that it covers.
+    pub(crate) fn shrink(&self, factor: f32) -> Vec<u8> {
         let bytes = self.bytes_per_pixel();
-        let mut pixels = Vec::with_capacity(self.data.len() / 4);
-        for y in 0..self.height as usize / 2 {
-            let (top, bottom) = (self.row(2 * y), self.row(2 * y + 1));
-            for (top, bottom) in top
-                .chunks_exact(2 * bytes)
-                .zip(bottom.chunks_exact(2 * bytes))
-            {
-                for i in 0..bytes {
-                    let values = [top[i], top[i + bytes], bottom[i], bottom[i + bytes]];
-                    pixels.push(((values.map(u16::from).iter().sum::<u16>() + 2) / 4) as u8);
+        let (width, height) = self.smaller_size(factor);
+        let columns: Vec<_> = (0..width)
+            .map(|x| Span::new(x, factor, self.width))
+            .collect();
+
+        let stride = width as usize * bytes;
+        let mut pixels = vec![0; stride * height as usize];
+        let min_rows = MIN_BYTES_PER_THREAD.div_ceil((self.stride() as f32 * factor) as usize);
+        for_each_chunk(&mut pixels, stride, min_rows, |y, output| {
+            let mut sums = vec![0.0; self.stride()];
+            for (y, weight) in Span::new(y as u32, factor, self.height).weights() {
+                for (sum, &value) in sums.iter_mut().zip(self.row(y)) {
+                    *sum += weight * f32::from(value);
                 }
             }
-        }
+            for (output, column) in output.chunks_exact_mut(bytes).zip(&columns) {
+                for (color, output) in output.iter_mut().enumerate() {
+                    let sum: f32 = column
+                        .weights()
+                        .map(|(x, weight)| weight * sums[x * bytes + color])
+                        .sum();
+                    *output = (sum + 0.5) as u8;
+                }
+            }
+        });
         pixels
     }
 
-    /// The image that consists of the result of `halve`.
-    pub(crate) fn with_half_size<'b>(&self, data: &'b [u8]) -> ImageData<'b> {
-        ImageData::new(data, self.width / 2, self.height / 2, self.format)
+    /// The image that consists of the result of `shrink`.
+    pub(crate) fn with_smaller_size<'b>(&self, data: &'b [u8], factor: f32) -> ImageData<'b> {
+        let (width, height) = self.smaller_size(factor);
+        ImageData::new(data, width, height, self.format)
     }
 
     /// Copy a row to pixels of red, green and blue.
@@ -110,5 +135,79 @@ impl<'a> ImageData<'a> {
                 }
             }
         }
+    }
+}
+
+/// The adjacent pixels in one direction that a pixel of a smaller image covers, the first and last of them partially.
+struct Span {
+    first: usize,
+    last: usize,
+    first_weight: f32,
+    weight: f32,
+    last_weight: f32,
+}
+
+impl Span {
+    fn new(position: u32, factor: f32, length: u32) -> Self {
+        let start = position as f32 * factor;
+        let end = (start + factor).min(length as f32);
+        let first = start as usize;
+        let last = (end.ceil() as usize - 1).max(first);
+        let size = end - start;
+        let covered = |pixel: usize| (end.min(pixel as f32 + 1.0) - start.max(pixel as f32)) / size;
+        Span {
+            first,
+            last,
+            first_weight: covered(first),
+            weight: 1.0 / size,
+            last_weight: covered(last),
+        }
+    }
+
+    /// The pixels with their weights, which add up to 1.
+    fn weights(&self) -> impl Iterator<Item = (usize, f32)> {
+        (self.first..=self.last).map(|pixel| {
+            let weight = if pixel == self.first {
+                self.first_weight
+            } else if pixel == self.last {
+                self.last_weight
+            } else {
+                self.weight
+            };
+            (pixel, weight)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shrink(data: &[u8], width: u32, height: u32, factor: f32) -> (Vec<u8>, u32, u32) {
+        let image = ImageData::from_gray(data, width, height);
+        let pixels = image.shrink(factor);
+        let smaller = image.with_smaller_size(&pixels, factor);
+        (pixels.clone(), smaller.width(), smaller.height())
+    }
+
+    #[test]
+    fn pixels_of_smaller_images_are_averages() {
+        let data = [
+            10, 20, 30, 40, 99, //
+            50, 61, 70, 80, 99, //
+            99, 99, 99, 99, 99,
+        ];
+        assert_eq!(shrink(&data, 5, 3, 2.0), (vec![35, 55], 2, 1));
+        assert_eq!(shrink(&[0, 60, 120], 3, 1, 1.5), (vec![20, 100], 2, 1));
+        assert_eq!(shrink(&[0, 60, 120, 200], 4, 1, 3.0), (vec![60], 1, 1));
+        assert_eq!(shrink(&data, 5, 3, 1.0), (data.to_vec(), 5, 3));
+        // Smaller than a pixel
+        assert_eq!(shrink(&[10, 30], 2, 1, 100.0), (vec![20], 1, 1));
+    }
+
+    #[test]
+    fn colors_of_smaller_images_are_separate() {
+        let image = ImageData::from_rgb(&[10, 100, 200, 30, 120, 220], 2, 1);
+        assert_eq!(image.shrink(2.0), [20, 110, 210]);
     }
 }
