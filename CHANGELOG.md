@@ -17,7 +17,8 @@ need them. This is how many times as fast detection is as in earlier versions, f
 | x86, compiled with `-C target-cpu=x86-64-v3` | 9 to 40 | 1.3 to 3.2 |
 | Apple M1 Pro | 5.5 to 60 | 1.1 to 1.2 |
 
-The difference with 0.1.7 is the largest if you use multiple threads, which is the default.
+The numbers for x86 are for 2 photos at 4 sizes on several Intel and AMD CPUs. The difference with 0.1.7 is the largest
+if you use multiple threads, which is the default.
 
 If you upgrade from 0.2.0 and use x86 CPUs, compile your program for `x86-64-v3` to avoid most of the slowdown. This is
 also worth it if you upgrade from 0.1.7. The README explains how.
