@@ -266,7 +266,6 @@ struct Layer {
 
 impl Layer {
     fn read(reader: &mut WeightReader, inputs: usize, outputs: usize, min_output: f32) -> Self {
-        assert!(inputs <= MAX_CHANNELS);
         Layer {
             inputs,
             pointwise: reader.transposed(outputs, inputs),
@@ -305,7 +304,11 @@ impl Layer {
         let len = self.depthwise.len() * (input.width + 2);
         let mut combined = [(); 3].map(|()| vec![[0.0; HALF_LANES]; len]);
         let combine = |y: Option<usize>, row: &mut [HalfBlock]| match y {
-            Some(y) if y < input.height => self.pointwise_row(input.row(y), row),
+            Some(y) if y < input.height => match self.inputs {
+                LANES => self.pointwise_row::<LANES>(input.row(y), row),
+                MAX_CHANNELS => self.pointwise_row::<MAX_CHANNELS>(input.row(y), row),
+                inputs => unreachable!("{inputs} inputs"),
+            },
             _ => row.fill([0.0; HALF_LANES]),
         };
         combine(first.checked_sub(1), &mut combined[1]);
@@ -318,28 +321,32 @@ impl Layer {
         }
     }
 
-    fn pointwise_row(&self, input: &[Block], output: &mut [HalfBlock]) {
-        let input = input.as_flattened();
-        let width = input.len() / self.inputs;
-        let end = width - width % PIXELS;
+    /// `C` is the number of channels of the input. As a constant, it allows the compiler to leave out bounds checks.
+    fn pointwise_row<const C: usize>(&self, input: &[Block], output: &mut [HalfBlock]) {
+        let input = input.as_flattened().as_chunks::<C>().0;
+        let end = input.len() - input.len() % PIXELS;
         for x in (0..end).step_by(PIXELS) {
-            self.pointwise_pixels::<PIXELS>(input, output, x);
+            self.pointwise_pixels::<C, PIXELS>(input, output, x);
         }
-        for x in end..width {
-            self.pointwise_pixels::<1>(input, output, x);
+        for x in end..input.len() {
+            self.pointwise_pixels::<C, 1>(input, output, x);
         }
     }
 
     #[inline(always)]
-    fn pointwise_pixels<const N: usize>(&self, input: &[f32], output: &mut [HalfBlock], x: usize) {
-        let pixels: [&[f32]; N] =
-            std::array::from_fn(|i| &input[(x + i) * self.inputs..][..self.inputs]);
+    fn pointwise_pixels<const C: usize, const N: usize>(
+        &self,
+        input: &[[f32; C]],
+        output: &mut [HalfBlock],
+        x: usize,
+    ) {
+        let pixels: &[[f32; C]; N] = input[x..].first_chunk().expect("there are N pixels");
 
         // Many inputs are zero, because of the previous layer. Skip those that are zero for all of the pixels.
-        let mut nonzero = [0; MAX_CHANNELS];
+        let mut nonzero = [0; C];
         let mut count = 0;
-        for channel in 0..self.inputs {
-            nonzero[count] = channel as u8;
+        for channel in 0..C {
+            nonzero[count % C] = channel as u8;
             let bits = pixels
                 .iter()
                 .fold(0, |bits, pixel| bits | pixel[channel].to_bits());
@@ -353,11 +360,12 @@ impl Layer {
             .zip(&self.pointwise_bias)
             .zip(output.chunks_exact_mut(2 * stride))
         {
+            let weights: &[Block; C] = weights.as_array().expect("there are C inputs");
             let mut sums = [*bias; N];
             for &channel in &nonzero[..count] {
-                let weights = &weights[usize::from(channel)];
+                let channel = usize::from(channel) % C;
                 for (sum, pixel) in sums.iter_mut().zip(pixels) {
-                    add_product(sum, pixel[usize::from(channel)], weights);
+                    add_product(sum, pixel[channel], &weights[channel]);
                 }
             }
             for (half, output) in output.chunks_exact_mut(stride).enumerate() {
