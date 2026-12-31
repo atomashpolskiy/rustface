@@ -144,11 +144,12 @@ fn max(a: f32, b: f32) -> f32 {
 }
 
 /// Add the product of a number and a block to another block.
+///
+/// With iterators instead of `from_fn`, the compiler does not use SIMD instructions for some build settings, which makes
+/// detection up to 4 times slower.
 #[inline(always)]
 fn add_product(sum: &mut Block, factor: f32, block: &Block) {
-    for (sum, value) in sum.iter_mut().zip(block) {
-        *sum = multiply_add(factor, *value, *sum);
-    }
+    *sum = std::array::from_fn(|lane| multiply_add(factor, block[lane], sum[lane]));
 }
 
 /// Without support by the CPU, `f32::mul_add` is a slow function call.
@@ -161,6 +162,7 @@ fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
+#[inline(always)]
 fn halves(block: &Block) -> [HalfBlock; 2] {
     std::array::from_fn(|half| std::array::from_fn(|lane| block[half * HALF_LANES + lane]))
 }
@@ -257,8 +259,8 @@ struct Layer {
     /// For each block of outputs, the weights of the inputs.
     pointwise: Vec<Vec<Block>>,
     pointwise_bias: Vec<Block>,
-    /// For each half block of channels, the weights of the 9 pixels.
-    depthwise: Vec<[HalfBlock; 9]>,
+    /// For each half block of channels, the weights of the 3 rows of 3 pixels.
+    depthwise: Vec<Vec<[HalfBlock; 3]>>,
     depthwise_bias: Vec<HalfBlock>,
     /// Lower outputs are replaced by this.
     min_output: f32,
@@ -274,7 +276,12 @@ impl Layer {
                 .transposed(outputs, 9)
                 .iter()
                 .flat_map(|weights| {
-                    [0, 1].map(|half| std::array::from_fn(|pixel| halves(&weights[pixel])[half]))
+                    let rows = weights.as_chunks::<3>().0;
+                    [0, 1].map(|half| {
+                        rows.iter()
+                            .map(|row| row.each_ref().map(|weights| halves(weights)[half]))
+                            .collect()
+                    })
                 })
                 .collect(),
             depthwise_bias: reader.biases(outputs).iter().flat_map(halves).collect(),
@@ -317,7 +324,7 @@ impl Layer {
         for (y, output) in (first..).zip(output.chunks_exact_mut(stride)) {
             combined.rotate_left(1);
             combine(Some(y + 1), &mut combined[2]);
-            self.depthwise_row(combined.each_ref().map(Vec::as_slice), output);
+            self.depthwise_row(&combined, output);
         }
     }
 
@@ -376,38 +383,35 @@ impl Layer {
         }
     }
 
-    fn depthwise_row(&self, input: [&[HalfBlock]; 3], output: &mut [Block]) {
-        let depth = self.pointwise.len();
-        let width = output.len() / depth;
+    /// For some build settings, the compiler generates code that is up to 3 times slower if it knows that there are 3 rows.
+    /// That is why the rows of the input and weights are not in arrays, and why this is not inlined.
+    #[inline(never)]
+    fn depthwise_row(&self, input: &[Vec<HalfBlock>], output: &mut [Block]) {
+        let width = output.len() / self.pointwise.len();
         let end = width - width % PIXELS;
-        for i in 0..self.depthwise.len() {
-            let input = input.map(|row| &row[i * (width + 2)..][..width + 2]);
-            let mut output = output[i / 2..]
-                .iter_mut()
-                .step_by(depth)
-                .map(|block| &mut block.as_chunks_mut().0[i % 2]);
+        for half_block in 0..self.depthwise.len() {
             for x in (0..end).step_by(PIXELS) {
-                self.depthwise_pixels::<PIXELS>(i, input, x, &mut output);
+                self.depthwise_pixels::<PIXELS>(half_block, input, output, x, width);
             }
             for x in end..width {
-                self.depthwise_pixels::<1>(i, input, x, &mut output);
+                self.depthwise_pixels::<1>(half_block, input, output, x, width);
             }
         }
     }
 
     /// Compute half a block of channels for `N` pixels.
     #[inline(always)]
-    fn depthwise_pixels<'a, const N: usize>(
+    fn depthwise_pixels<const N: usize>(
         &self,
         half_block: usize,
-        input: [&[HalfBlock]; 3],
+        input: &[Vec<HalfBlock>],
+        output: &mut [Block],
         x: usize,
-        output: &mut impl Iterator<Item = &'a mut HalfBlock>,
+        width: usize,
     ) {
-        let weights = &self.depthwise[half_block];
         let mut sums = [self.depthwise_bias[half_block]; N];
-        for (row, weights) in input.iter().zip(weights.as_chunks::<3>().0) {
-            let row = &row[x..][..N + 2];
+        for (row, weights) in input.iter().zip(&self.depthwise[half_block]) {
+            let row = &row[half_block * (width + 2) + x..][..N + 2];
             for (pixel, sum) in sums.iter_mut().enumerate() {
                 for (values, weights) in row[pixel..][..3].iter().zip(weights) {
                     for ((sum, value), weight) in sum.iter_mut().zip(values).zip(weights) {
@@ -416,8 +420,13 @@ impl Layer {
                 }
             }
         }
-        for (sum, output) in sums.iter().zip(output) {
-            *output = sum.map(|value| max(value, self.min_output));
+        let depth = self.pointwise.len();
+        for (pixel, sum) in sums.iter().enumerate() {
+            let block = &mut output[(x + pixel) * depth + half_block / 2];
+            let output = &mut block.as_chunks_mut::<HALF_LANES>().0[half_block % 2];
+            for (output, sum) in output.iter_mut().zip(sum) {
+                *output = max(*sum, self.min_output);
+            }
         }
     }
 }
