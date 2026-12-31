@@ -109,8 +109,8 @@ of 82%.
 Multiple threads are used by default, by means of [Rayon](https://github.com/rayon-rs/rayon). Set `RAYON_NUM_THREADS` to
 limit their number, or disable the default features of this crate to use a single thread and have no dependencies at all.
 
-By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is faster
-when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`.
+By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is about
+twice as fast when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`.
 
 Run the benchmarks using `cargo bench`.
 
