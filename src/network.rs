@@ -1,7 +1,9 @@
 //! The YuNet neural network.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use crate::ImageData;
-use crate::parallel::for_each_chunk;
+use crate::parallel::{for_each_chunk, join, num_chunks};
 
 /// The size of the image is rounded up to a multiple of this.
 const MAX_STRIDE: usize = 32;
@@ -11,13 +13,58 @@ const LANES: usize = 16;
 
 type Block = [f32; LANES];
 
-/// The number of multiplications that is worth involving another thread for, which takes in the order of 50 microseconds.
-const MIN_WORK_PER_THREAD: usize = 1 << 20;
+/// Depthwise convolutions handle this number of channels at once, as the values of more channels do not fit in the
+/// registers of the CPU.
+const HALF_LANES: usize = LANES / 2;
 
-/// The number of rows that a layer handles at once. Two more rows have to be computed for each of these groups.
-const ROWS_PER_CHUNK: usize = 16;
+type HalfBlock = [f32; HALF_LANES];
+
+/// The largest number of channels.
+const MAX_CHANNELS: usize = 64;
+
+/// The number of adjacent pixels to handle at once. This keeps the CPU busy while it waits for the results of earlier
+/// additions.
+const PIXELS: usize = 4;
+
+/// The number of multiplications that is worth involving another thread for, which takes in the order of 20 microseconds.
+const MIN_WORK_PER_THREAD: usize = 1 << 19;
+
+/// The minimum number of rows that a layer handles at once. Two more rows have to be computed for each of these groups.
+const MIN_ROWS_PER_CHUNK: usize = 8;
 
 static WEIGHTS: &[u8] = include_bytes!("../model/yunet_n.bin");
+
+/// The memory of maps that are not needed anymore. Using it again is faster than getting memory from the system.
+#[derive(Default)]
+struct Buffers(Mutex<Vec<Vec<Block>>>);
+
+impl Buffers {
+    /// Returns a map with unspecified values.
+    fn map(&self, width: usize, height: usize, depth: usize) -> FeatureMap {
+        let len = width * height * depth;
+        // Many maps have the same size. Using larger buffers would only increase the memory use, as those are needed for
+        // later maps.
+        let buffer = {
+            let mut buffers = self.lock();
+            let index = buffers.iter().position(|buffer| buffer.len() == len);
+            index.map(|index| buffers.swap_remove(index))
+        };
+        FeatureMap {
+            data: buffer.unwrap_or_else(|| vec![[0.0; LANES]; len]),
+            width,
+            height,
+            depth,
+        }
+    }
+
+    fn recycle(&self, map: FeatureMap) {
+        self.lock().push(map.data);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Vec<Block>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// The output of a layer. All channels of a pixel are adjacent.
 pub struct FeatureMap {
@@ -29,15 +76,6 @@ pub struct FeatureMap {
 }
 
 impl FeatureMap {
-    fn new(width: usize, height: usize, depth: usize) -> Self {
-        FeatureMap {
-            data: vec![[0.0; LANES]; width * height * depth],
-            width,
-            height,
-            depth,
-        }
-    }
-
     /// The number of blocks in a row.
     fn stride(&self) -> usize {
         self.width * self.depth
@@ -59,9 +97,9 @@ impl FeatureMap {
     }
 
     /// Halve the size, by taking the maximum of each group of 2x2 pixels.
-    fn max_pool(&self) -> FeatureMap {
+    fn max_pool(&self, buffers: &Buffers) -> FeatureMap {
         let depth = self.depth;
-        let mut output = FeatureMap::new(self.width / 2, self.height / 2, depth);
+        let mut output = buffers.map(self.width / 2, self.height / 2, depth);
         output.for_each_row_mut(4 * LANES * depth, |y, row| {
             let (top, bottom) = (self.row(2 * y), self.row(2 * y + 1));
             for ((out, top), bottom) in row
@@ -123,6 +161,10 @@ fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
+fn halves(block: &Block) -> [HalfBlock; 2] {
+    std::array::from_fn(|half| std::array::from_fn(|lane| block[half * HALF_LANES + lane]))
+}
+
 /// Reads the weights in the order in which `model/convert.py` wrote them.
 struct WeightReader<'a>(std::slice::Iter<'a, [u8; 4]>);
 
@@ -150,49 +192,61 @@ impl WeightReader<'_> {
 
 /// The first layer: a 3x3 convolution of the image that halves its size.
 struct ImageConvolution {
-    /// For each of the 9 pixels, the weights of its 3 colors.
-    weights: [[Block; 3]; 9],
+    /// For each of the 3 rows, the weights of the 3 colors of the 3 pixels.
+    weights: [[Block; 9]; 3],
     bias: Block,
 }
 
 impl ImageConvolution {
     fn read(reader: &mut WeightReader) -> Self {
         let weights = reader.transposed(LANES, 3 * 9).concat();
+        // The colors of the model are blue, green and red.
+        let weight = |x, y, color| weights[(2 - color) * 9 + y * 3 + x];
         ImageConvolution {
-            weights: std::array::from_fn(|pixel| {
-                std::array::from_fn(|color| weights[color * 9 + pixel])
-            }),
+            weights: std::array::from_fn(|y| std::array::from_fn(|i| weight(i / 3, y, i % 3))),
             bias: reader.biases(LANES)[0],
         }
     }
 
-    fn apply(&self, image: &ImageData<'_>) -> FeatureMap {
+    fn apply(&self, image: &ImageData<'_>, buffers: &Buffers) -> FeatureMap {
         let width = (image.width() as usize).next_multiple_of(MAX_STRIDE);
         let height = (image.height() as usize).next_multiple_of(MAX_STRIDE);
-        let mut output = FeatureMap::new(width / 2, height / 2, 1);
-        output.for_each_row_mut(3 * 9 * LANES, |y, row| {
-            // Everything outside of the image is black.
-            let mut pixels = vec![[[0.0; 3]; 3]; width + 1];
-            for i in 0..3 {
+        let mut output = buffers.map(width / 2, height / 2, 1);
+        output.for_each_row_mut(3 * 9 * LANES, |y, output| {
+            // Everything outside of the image is black, including one pixel on the left.
+            let mut rows = [(); 3].map(|()| vec![0.0; 3 * (1 + width)]);
+            for (i, row) in rows.iter_mut().enumerate() {
                 if let Some(y) = (2 * y + i).checked_sub(1)
                     && y < image.height() as usize
                 {
-                    image.read_row(y, pixels[1..].iter_mut().map(|column| &mut column[i]));
+                    image.read_row(y, &mut row[3..]);
                 }
             }
-            for (out, columns) in row.iter_mut().zip(pixels.windows(3).step_by(2)) {
-                let mut sum = self.bias;
-                for (x, column) in columns.iter().enumerate() {
-                    for (y, pixel) in column.iter().enumerate() {
-                        for (value, weights) in pixel.iter().zip(&self.weights[y * 3 + x]) {
-                            add_product(&mut sum, *value, weights);
-                        }
-                    }
-                }
-                *out = sum.map(|value| max(value, 0.0));
-            }
+            self.apply_to_row(rows.each_ref().map(Vec::as_slice), output);
         });
         output
+    }
+
+    fn apply_to_row(&self, input: [&[f32]; 3], output: &mut [Block]) {
+        // The distance between the pixels of the output is 2 pixels of 3 colors.
+        const STEP: usize = 2 * 3;
+        // The width is a multiple of `MAX_STRIDE / 2`, so there is no remainder.
+        for (i, output) in output.as_chunks_mut::<PIXELS>().0.iter_mut().enumerate() {
+            let mut sums = [self.bias; PIXELS];
+            for (row, weights) in input.iter().zip(&self.weights) {
+                let row = &row[i * PIXELS * STEP..][..(PIXELS - 1) * STEP + 9];
+                for (j, weights) in weights.iter().enumerate() {
+                    for (pixel, sum) in sums.iter_mut().enumerate() {
+                        add_product(sum, row[pixel * STEP + j], weights);
+                    }
+                }
+            }
+            for (output, sum) in output.iter_mut().zip(&sums) {
+                for (output, sum) in output.iter_mut().zip(sum) {
+                    *output = max(*sum, 0.0);
+                }
+            }
+        }
     }
 }
 
@@ -200,61 +254,63 @@ impl ImageConvolution {
 /// 3x3 pixels around it for each channel.
 struct Layer {
     inputs: usize,
+    /// For each block of outputs, the weights of the inputs.
     pointwise: Vec<Vec<Block>>,
     pointwise_bias: Vec<Block>,
-    /// For each block of channels, the weights of the 9 pixels.
-    depthwise: Vec<[Block; 9]>,
-    depthwise_bias: Vec<Block>,
-    /// Whether to replace negative outputs by zero.
-    relu: bool,
+    /// For each half block of channels, the weights of the 9 pixels.
+    depthwise: Vec<[HalfBlock; 9]>,
+    depthwise_bias: Vec<HalfBlock>,
+    /// Lower outputs are replaced by this.
+    min_output: f32,
 }
 
 impl Layer {
-    fn read(reader: &mut WeightReader, inputs: usize, outputs: usize, relu: bool) -> Self {
+    fn read(reader: &mut WeightReader, inputs: usize, outputs: usize, min_output: f32) -> Self {
+        assert!(inputs <= MAX_CHANNELS);
         Layer {
             inputs,
             pointwise: reader.transposed(outputs, inputs),
             pointwise_bias: reader.biases(outputs),
             depthwise: reader
                 .transposed(outputs, 9)
-                .into_iter()
-                .map(|weights| weights.try_into().expect("there are 9 pixels"))
+                .iter()
+                .flat_map(|weights| {
+                    [0, 1].map(|half| std::array::from_fn(|pixel| halves(&weights[pixel])[half]))
+                })
                 .collect(),
-            depthwise_bias: reader.biases(outputs),
-            relu,
+            depthwise_bias: reader.biases(outputs).iter().flat_map(halves).collect(),
+            min_output,
         }
     }
 
-    fn apply(&self, input: &FeatureMap) -> FeatureMap {
+    fn apply(&self, input: &FeatureMap, buffers: &Buffers) -> FeatureMap {
         assert_eq!(input.depth * LANES, self.inputs);
-        let mut output = FeatureMap::new(input.width, input.height, self.pointwise.len());
+        let mut output = buffers.map(input.width, input.height, self.pointwise.len());
         let stride = output.stride();
-        let work = (self.inputs + 9) * stride * LANES * ROWS_PER_CHUNK;
+        let rows_per_chunk = input.height.div_ceil(num_chunks()).max(MIN_ROWS_PER_CHUNK);
+        let work = (self.inputs + 9) * stride * LANES * rows_per_chunk;
         for_each_chunk(
             &mut output.data,
-            stride * ROWS_PER_CHUNK,
+            stride * rows_per_chunk,
             MIN_WORK_PER_THREAD.div_ceil(work),
-            |chunk, rows| self.apply_to_rows(input, chunk * ROWS_PER_CHUNK, rows),
+            |chunk, rows| self.apply_to_rows(input, chunk * rows_per_chunk, rows),
         );
         output
     }
 
     /// Compute some rows of the output, starting at `first`.
     fn apply_to_rows(&self, input: &FeatureMap, first: usize, output: &mut [Block]) {
-        let depth = self.pointwise.len();
-        let stride = input.width * depth;
         // The results of the pointwise convolution for three rows, as the depthwise one does not need the others.
-        // They have a border of one pixel, which is always zero.
-        let mut combined = [(); 3].map(|()| vec![[0.0; LANES]; stride + 2 * depth]);
-        let combine = |y: Option<usize>, row: &mut [Block]| {
-            let row = &mut row[depth..][..stride];
-            match y {
-                Some(y) if y < input.height => self.pointwise_row(input.row(y), row),
-                _ => row.fill([0.0; LANES]),
-            }
+        // Each half block of channels has its own part, with a border of one pixel that is always zero.
+        let len = self.depthwise.len() * (input.width + 2);
+        let mut combined = [(); 3].map(|()| vec![[0.0; HALF_LANES]; len]);
+        let combine = |y: Option<usize>, row: &mut [HalfBlock]| match y {
+            Some(y) if y < input.height => self.pointwise_row(input.row(y), row),
+            _ => row.fill([0.0; HALF_LANES]),
         };
         combine(first.checked_sub(1), &mut combined[1]);
         combine(Some(first), &mut combined[2]);
+        let stride = input.width * self.pointwise.len();
         for (y, output) in (first..).zip(output.chunks_exact_mut(stride)) {
             combined.rotate_left(1);
             combine(Some(y + 1), &mut combined[2]);
@@ -262,68 +318,98 @@ impl Layer {
         }
     }
 
-    fn pointwise_row(&self, input: &[Block], output: &mut [Block]) {
-        // Handling several pixels at once keeps the CPU busy while it waits for the results of earlier additions.
-        const PIXELS: usize = 4;
-        let (depth_in, depth_out) = (self.inputs / LANES, self.pointwise.len());
-        let mut inputs = input.chunks_exact(PIXELS * depth_in);
-        let mut outputs = output.chunks_exact_mut(PIXELS * depth_out);
-        for (input, output) in (&mut inputs).zip(&mut outputs) {
-            self.pointwise_pixels::<PIXELS>(input, output);
+    fn pointwise_row(&self, input: &[Block], output: &mut [HalfBlock]) {
+        let input = input.as_flattened();
+        let width = input.len() / self.inputs;
+        let end = width - width % PIXELS;
+        for x in (0..end).step_by(PIXELS) {
+            self.pointwise_pixels::<PIXELS>(input, output, x);
         }
-        for (input, output) in inputs
-            .remainder()
-            .chunks_exact(depth_in)
-            .zip(outputs.into_remainder().chunks_exact_mut(depth_out))
-        {
-            self.pointwise_pixels::<1>(input, output);
+        for x in end..width {
+            self.pointwise_pixels::<1>(input, output, x);
         }
     }
 
     #[inline(always)]
-    fn pointwise_pixels<const N: usize>(&self, input: &[Block], output: &mut [Block]) {
-        let depth = input.len() / N;
-        let input: [&[Block]; N] = std::array::from_fn(|pixel| &input[pixel * depth..][..depth]);
-        for (i, (weights, bias)) in self.pointwise.iter().zip(&self.pointwise_bias).enumerate() {
+    fn pointwise_pixels<const N: usize>(&self, input: &[f32], output: &mut [HalfBlock], x: usize) {
+        let pixels: [&[f32]; N] =
+            std::array::from_fn(|i| &input[(x + i) * self.inputs..][..self.inputs]);
+
+        // Many inputs are zero, because of the previous layer. Skip those that are zero for all of the pixels.
+        let mut nonzero = [0; MAX_CHANNELS];
+        let mut count = 0;
+        for channel in 0..self.inputs {
+            nonzero[count] = channel as u8;
+            let bits = pixels
+                .iter()
+                .fold(0, |bits, pixel| bits | pixel[channel].to_bits());
+            count += usize::from(bits != 0);
+        }
+
+        let stride = output.len() / self.depthwise.len();
+        for ((weights, bias), output) in self
+            .pointwise
+            .iter()
+            .zip(&self.pointwise_bias)
+            .zip(output.chunks_exact_mut(2 * stride))
+        {
             let mut sums = [*bias; N];
-            for (j, weights) in weights.as_chunks::<LANES>().0.iter().enumerate() {
-                let values: [&Block; N] = std::array::from_fn(|pixel| &input[pixel][j]);
-                for (lane, weights) in weights.iter().enumerate() {
-                    for (sum, values) in sums.iter_mut().zip(values) {
-                        add_product(sum, values[lane], weights);
-                    }
+            for &channel in &nonzero[..count] {
+                let weights = &weights[usize::from(channel)];
+                for (sum, pixel) in sums.iter_mut().zip(pixels) {
+                    add_product(sum, pixel[usize::from(channel)], weights);
                 }
             }
-            for (pixel, sum) in sums.into_iter().enumerate() {
-                output[pixel * self.pointwise.len() + i] = sum;
+            for (half, output) in output.chunks_exact_mut(stride).enumerate() {
+                for (output, sum) in output[x + 1..][..N].iter_mut().zip(&sums) {
+                    *output = halves(sum)[half];
+                }
             }
         }
     }
 
-    fn depthwise_row(&self, input: [&[Block]; 3], output: &mut [Block]) {
-        let depth = self.depthwise.len();
-        for (x, output) in output.chunks_exact_mut(depth).enumerate() {
-            let input = input.map(|row| &row[x * depth..][..3 * depth]);
-            for (i, (output, (weights, bias))) in output
+    fn depthwise_row(&self, input: [&[HalfBlock]; 3], output: &mut [Block]) {
+        let depth = self.pointwise.len();
+        let width = output.len() / depth;
+        let end = width - width % PIXELS;
+        for i in 0..self.depthwise.len() {
+            let input = input.map(|row| &row[i * (width + 2)..][..width + 2]);
+            let mut output = output[i / 2..]
                 .iter_mut()
-                .zip(self.depthwise.iter().zip(&self.depthwise_bias))
-                .enumerate()
-            {
-                let mut sum = *bias;
-                for (row, weights) in input.iter().zip(weights.as_chunks::<3>().0) {
-                    for (pixel, weights) in weights.iter().enumerate() {
-                        let values = &row[pixel * depth + i];
-                        for ((sum, value), weight) in sum.iter_mut().zip(values).zip(weights) {
-                            *sum = multiply_add(*value, *weight, *sum);
-                        }
+                .step_by(depth)
+                .map(|block| &mut block.as_chunks_mut().0[i % 2]);
+            for x in (0..end).step_by(PIXELS) {
+                self.depthwise_pixels::<PIXELS>(i, input, x, &mut output);
+            }
+            for x in end..width {
+                self.depthwise_pixels::<1>(i, input, x, &mut output);
+            }
+        }
+    }
+
+    /// Compute half a block of channels for `N` pixels.
+    #[inline(always)]
+    fn depthwise_pixels<'a, const N: usize>(
+        &self,
+        half_block: usize,
+        input: [&[HalfBlock]; 3],
+        x: usize,
+        output: &mut impl Iterator<Item = &'a mut HalfBlock>,
+    ) {
+        let weights = &self.depthwise[half_block];
+        let mut sums = [self.depthwise_bias[half_block]; N];
+        for (row, weights) in input.iter().zip(weights.as_chunks::<3>().0) {
+            let row = &row[x..][..N + 2];
+            for (pixel, sum) in sums.iter_mut().enumerate() {
+                for (values, weights) in row[pixel..][..3].iter().zip(weights) {
+                    for ((sum, value), weight) in sum.iter_mut().zip(values).zip(weights) {
+                        *sum = multiply_add(*value, *weight, *sum);
                     }
                 }
-                *output = if self.relu {
-                    sum.map(|value| max(value, 0.0))
-                } else {
-                    sum
-                };
             }
+        }
+        for (sum, output) in sums.iter().zip(output) {
+            *output = sum.map(|value| max(value, self.min_output));
         }
     }
 }
@@ -336,19 +422,18 @@ pub struct Network {
     backbone_8: [Layer; 2],
     backbone_16: [Layer; 2],
     backbone_32: [Layer; 2],
-    neck_32: Layer,
-    neck_16: Layer,
-    neck_8: Layer,
+    neck_32: [Layer; 1],
+    neck_16: [Layer; 1],
+    neck_8: [Layer; 1],
     /// For each of the strides 8, 16 and 32.
-    shared: [Layer; 3],
-    heads: [Layer; 3],
+    heads: [[Layer; 2]; 3],
 }
 
 impl Network {
     pub fn new() -> Self {
         let mut reader = WeightReader(WEIGHTS.as_chunks().0.iter());
         let first = ImageConvolution::read(&mut reader);
-        let mut layer = |inputs, outputs| Layer::read(&mut reader, inputs, outputs, true);
+        let mut layer = |inputs, outputs| Layer::read(&mut reader, inputs, outputs, 0.0);
         let network = Network {
             first,
             backbone_2: [layer(16, 16)],
@@ -356,11 +441,15 @@ impl Network {
             backbone_8: [layer(64, 64), layer(64, 64)],
             backbone_16: [layer(64, 64), layer(64, 64)],
             backbone_32: [layer(64, 64), layer(64, 64)],
-            neck_32: layer(64, 64),
-            neck_16: layer(64, 64),
-            neck_8: layer(64, 64),
-            shared: [layer(64, 64), layer(64, 64), layer(64, 64)],
-            heads: [(); 3].map(|()| Layer::read(&mut reader, 64, LANES, false)),
+            neck_32: [layer(64, 64)],
+            neck_16: [layer(64, 64)],
+            neck_8: [layer(64, 64)],
+            heads: [layer(64, 64), layer(64, 64), layer(64, 64)].map(|first| {
+                [
+                    first,
+                    Layer::read(&mut reader, 64, LANES, f32::NEG_INFINITY),
+                ]
+            }),
         };
         assert!(reader.0.next().is_none(), "the model has unused weights");
         network
@@ -369,28 +458,36 @@ impl Network {
     /// Returns the outputs for the strides 8, 16 and 32. For each pixel, these are the class, the objectness, the 4
     /// numbers of the box and the 10 numbers of the landmarks.
     pub fn apply(&self, image: &ImageData<'_>) -> [FeatureMap; 3] {
+        let buffers = &Buffers::default();
         let apply = |layers: &[Layer], input: FeatureMap| {
-            layers
-                .iter()
-                .fold(input, |input, layer| layer.apply(&input))
+            layers.iter().fold(input, |input, layer| {
+                let output = layer.apply(&input, buffers);
+                buffers.recycle(input);
+                output
+            })
         };
-        // The first maps are by far the largest, so do not keep them in memory.
-        let input = apply(&self.backbone_2, self.first.apply(image)).max_pool();
-        let input = apply(&self.backbone_4, input).max_pool();
-        let mut stride_8 = apply(&self.backbone_8, input);
-        let mut stride_16 = apply(&self.backbone_16, stride_8.max_pool());
-        let stride_32 = apply(&self.backbone_32, stride_16.max_pool());
+        let max_pool = |input: FeatureMap| {
+            let output = input.max_pool(buffers);
+            buffers.recycle(input);
+            output
+        };
+        let stride_2 = apply(&self.backbone_2, self.first.apply(image, buffers));
+        let stride_4 = apply(&self.backbone_4, max_pool(stride_2));
+        let mut stride_8 = apply(&self.backbone_8, max_pool(stride_4));
+        let mut stride_16 = apply(&self.backbone_16, stride_8.max_pool(buffers));
+        let stride_32 = apply(&self.backbone_32, stride_16.max_pool(buffers));
 
-        let stride_32 = self.neck_32.apply(&stride_32);
+        let stride_32 = apply(&self.neck_32, stride_32);
         stride_16.add_upsampled(&stride_32);
-        let stride_16 = self.neck_16.apply(&stride_16);
+        let stride_16 = apply(&self.neck_16, stride_16);
         stride_8.add_upsampled(&stride_16);
-        let stride_8 = self.neck_8.apply(&stride_8);
+        let stride_8 = apply(&self.neck_8, stride_8);
 
-        let mut layers = self.shared.iter().zip(&self.heads);
-        [stride_8, stride_16, stride_32].map(|input| {
-            let (shared, head) = layers.next().expect("there are 3 strides");
-            head.apply(&shared.apply(&input))
-        })
+        let [head_8, head_16, head_32] = &self.heads;
+        let (output_8, (output_16, output_32)) = join(
+            || apply(head_8, stride_8),
+            || join(|| apply(head_16, stride_16), || apply(head_32, stride_32)),
+        );
+        [output_8, output_16, output_32]
     }
 }

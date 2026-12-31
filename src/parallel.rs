@@ -27,3 +27,31 @@ pub fn for_each_chunk<T>(
         f(i, chunk);
     }
 }
+
+/// Call two functions, possibly at the same time.
+#[cfg(feature = "rayon")]
+pub fn join<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    rayon::join(a, b)
+}
+
+#[cfg(not(feature = "rayon"))]
+pub fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
+/// The number of chunks to divide work into. This is more than the number of threads, as some may be slower than others.
+#[cfg(feature = "rayon")]
+pub fn num_chunks() -> usize {
+    match rayon::current_num_threads() {
+        1 => 1,
+        threads => 2 * threads,
+    }
+}
+
+#[cfg(not(feature = "rayon"))]
+pub fn num_chunks() -> usize {
+    1
+}

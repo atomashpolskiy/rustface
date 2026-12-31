@@ -95,17 +95,17 @@ impl<'a> ImageData<'a> {
         ImageData::new(data, self.width / 2, self.height / 2, self.format)
     }
 
-    /// Copy a row to pixels of blue, green and red, which is the order that the network expects.
-    pub(crate) fn read_row<'b>(&self, y: usize, dest: impl Iterator<Item = &'b mut [f32; 3]>) {
+    /// Copy a row to pixels of red, green and blue.
+    pub(crate) fn read_row(&self, y: usize, dest: &mut [f32]) {
         let row = self.row(y);
         match self.format {
             Format::Rgb => {
-                for (dest, &[r, g, b]) in dest.zip(row.as_chunks().0) {
-                    *dest = [b, g, r].map(f32::from);
+                for (dest, &value) in dest.iter_mut().zip(row) {
+                    *dest = f32::from(value);
                 }
             }
             Format::Gray => {
-                for (dest, &value) in dest.zip(row) {
+                for (dest, &value) in dest.as_chunks_mut::<3>().0.iter_mut().zip(row) {
                     *dest = [f32::from(value); 3];
                 }
             }
