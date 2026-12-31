@@ -8,6 +8,20 @@
 //!     println!("found face with score {} at {:?}", face.score(), face.bbox());
 //! }
 //! ```
+//!
+//! # Make it twice as fast on x86 CPUs
+//!
+//! By default, Rust does not use the AVX2 and FMA instructions of x86 CPUs, which make detection about twice as fast. To
+//! use them, add this to your own project:
+//!
+//! ```toml
+//! # .cargo/config.toml
+//! [target.'cfg(target_arch = "x86_64")']
+//! rustflags = ["-C", "target-cpu=x86-64-v3"]
+//! ```
+//!
+//! Your program then only runs on x86 CPUs that have these instructions. Most of those since about 2015 do, but some
+//! budget models do not. Other CPUs, such as those of recent Macs, do not need this.
 
 #![forbid(unsafe_code)]
 

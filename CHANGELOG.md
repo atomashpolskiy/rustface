@@ -12,6 +12,9 @@ them. The time compared to that of version 0.2, for the same image:
 | x86 | 1.2 to 2.5 | 0.6 to 1.5 |
 | x86, compiled with `-C target-cpu=x86-64-v3` | 0.6 to 1.2 | 0.3 to 0.8 |
 
+If you upgrade and use x86 CPUs, compile your program for `x86-64-v3` to avoid most of the slowdown. The README explains
+how.
+
 With a minimum of 40 pixels, small images need about 2 to 3 times as much memory as before, and large photos need less.
 
 **Breaking changes**

@@ -66,6 +66,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 See the [documentation](https://docs.rs/rustface) for more information.
 
+### Make it twice as fast on x86 CPUs
+
+By default, Rust does not use the AVX2 and FMA instructions of x86 CPUs, which make detection about
+[twice as fast](#x86-cpus). To use them, add this to your own project:
+
+```toml
+# .cargo/config.toml
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+```
+
+Your program then only runs on x86 CPUs that have these instructions. Most of those since about 2015 do, but some budget
+models do not. Other CPUs, such as those of recent Macs, do not need this.
+
 ## Demo
 
 [`examples/image_demo.rs`](https://github.com/atomashpolskiy/rustface/blob/master/examples/image_demo.rs) draws a rectangle around each face, and saves the result to `faces.png`. Run it from a clone of this repository:
@@ -122,9 +136,8 @@ Run the benchmarks using `cargo bench`.
 
 ### x86 CPUs
 
-By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is about
-twice as fast when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`. These are the times for a photo
-of 12 megapixels on an AMD EPYC 7763:
+Detection is about twice as fast if you [compile your program](#make-it-twice-as-fast-on-x86-cpus) for `x86-64-v3`. These
+are the times for a photo of 12 megapixels on an AMD EPYC 7763:
 
 | | Minimum size | 1 thread | 4 threads | 1 thread, `x86-64-v3` | 4 threads, `x86-64-v3` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -132,8 +145,8 @@ of 12 megapixels on an AMD EPYC 7763:
 | Rustface | 40 pixels | 960 ms | 480 ms | 480 ms | 230 ms |
 | Rustface 0.2 | 40 pixels | 920 ms | 410 ms | 850 ms | 360 ms |
 
-For other images and CPUs, a minimum of 40 pixels takes 0.6 to 1.5 times as long as version 0.2 with the default build
-settings, and 0.3 to 0.8 times with `x86-64-v3`.
+For 2 photos at 4 sizes, on 5 types of CPUs, a minimum of 40 pixels takes 0.6 to 1.5 times as long as version 0.2 with the
+default build settings, and 0.3 to 0.8 times with `x86-64-v3`.
 
 ## Authors
 
