@@ -197,11 +197,14 @@ fn the_number_of_threads_does_not_change_the_result() {
     let scientists = load("scientists.jpg");
     for (width, height) in [(1666, 577), (500, 33), (41, 300), (333, 222)] {
         let image = imageops::crop_imm(&scientists, 0, 0, width, height).to_image();
-        detector.set_max_threads(1);
-        let expected = detect(&detector, &image);
-        for threads in [2, 3, 8, 50] {
-            detector.set_max_threads(threads);
-            assert_eq!(detect(&detector, &image), expected, "{threads} threads");
+        for min_face_size in [0, 40, 70] {
+            detector.set_min_face_size(min_face_size);
+            detector.set_max_threads(1);
+            let expected = detect(&detector, &image);
+            for threads in [2, 3, 8, 50] {
+                detector.set_max_threads(threads);
+                assert_eq!(detect(&detector, &image), expected, "{threads} threads");
+            }
         }
     }
 }
@@ -276,6 +279,12 @@ fn there_has_to_be_a_thread() {
 #[should_panic(expected = "Illegal size")]
 fn images_can_not_be_empty() {
     ImageData::from_gray(&[], 0, 10);
+}
+
+#[test]
+#[should_panic(expected = "Illegal length")]
+fn images_need_the_right_number_of_bytes() {
+    ImageData::from_rgb(&[0; 100], 10, 10);
 }
 
 #[test]

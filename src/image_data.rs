@@ -50,15 +50,22 @@ impl<'a> ImageData<'a> {
     }
 
     fn new(data: &'a [u8], width: u32, height: u32, format: Format) -> Self {
-        let image = ImageData {
+        assert!(width > 0 && height > 0, "Illegal size: {width}x{height}");
+        // This can overflow if `usize` has 32 bits.
+        let len = (width as usize)
+            .checked_mul(format.bytes_per_pixel())
+            .and_then(|stride| stride.checked_mul(height as usize));
+        assert!(
+            len == Some(data.len()),
+            "Illegal length for {width}x{height} pixels: {}",
+            data.len()
+        );
+        ImageData {
             data,
             width,
             height,
             format,
-        };
-        assert!(width > 0 && height > 0, "Illegal size: {width}x{height}");
-        assert_eq!(data.len(), image.stride() * height as usize);
-        image
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -222,8 +229,9 @@ impl Span {
     fn new(position: usize, factor: f32, length: usize) -> Self {
         let start = position as f32 * factor;
         let end = (start + factor).min(length as f32);
-        let first = start as usize;
-        let last = (end.ceil() as usize - 1).max(first);
+        // Numbers above 2^24 are rounded, so these could be outside of the image.
+        let first = (start as usize).min(length - 1);
+        let last = (end.ceil() as usize - 1).clamp(first, length - 1);
         let size = end - start;
         let covered = |pixel: usize| (end.min(pixel as f32 + 1.0) - start.max(pixel as f32)) / size;
         Span {
@@ -292,6 +300,19 @@ mod tests {
             shrink(ImageData::from_gray(&[10, 30], 2, 1), 100.0),
             (vec![20], 1, 1)
         );
+    }
+
+    #[test]
+    fn pixels_of_huge_images_are_not_outside_of_them() {
+        for length in (1 << 24)..(1 << 24) + 20 {
+            for factor in [1.1, 4.0 / 3.0, 2.0, 3.7] {
+                let count = (length as f32 / factor) as usize;
+                for position in count - 5..count {
+                    let span = Span::new(position, factor, length);
+                    assert!(span.first <= span.last && span.last < length);
+                }
+            }
+        }
     }
 
     #[test]
