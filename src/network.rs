@@ -556,17 +556,14 @@ fn add_tasks<'a>(
     }
     let [width, height, depth] = sizes[steps.len()];
     let map = FeatureMap {
-        rows: Rows {
-            first_task: tasks.next_index(),
-            rows_per_task: tasks.rows_per_task(height),
-        },
+        rows: tasks.divide(height),
         width,
         height,
         depth,
     };
     let stride = width * depth;
-    for first_row in (0..height).step_by(map.rows.rows_per_task) {
-        let output_rows = first_row..(first_row + map.rows.rows_per_task).min(height);
+    for output_rows in map.rows.split() {
+        let first_row = output_rows.start;
         let output_len = stride * output_rows.len();
         // For each step, the size of the input and the rows of the output
         let mut plan = Vec::new();

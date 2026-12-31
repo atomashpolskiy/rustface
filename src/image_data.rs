@@ -167,12 +167,9 @@ impl<'a> Image<'a> {
         let columns: Arc<[Span]> = (0..width)
             .map(|x| Span::new(x, factor, self.width()))
             .collect();
-        let rows = Rows {
-            first_task: tasks.next_index(),
-            rows_per_task: tasks.rows_per_task(height),
-        };
-        for first_row in (0..height).step_by(rows.rows_per_task) {
-            let spans: Vec<_> = (first_row..(first_row + rows.rows_per_task).min(height))
+        let rows = tasks.divide(height);
+        for output_rows in rows.split() {
+            let spans: Vec<_> = output_rows
                 .map(|y| Span::new(y, factor, self.height()))
                 .collect();
             let input_rows = spans[0].first..spans[spans.len() - 1].last + 1;

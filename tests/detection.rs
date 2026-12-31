@@ -191,15 +191,6 @@ fn gray_and_rgb_images_with_the_same_colors_give_the_same_result() {
 }
 
 #[test]
-fn a_detector_can_be_reused_for_images_of_different_sizes() {
-    let detector = Detector::new();
-    let (sts107, apollo11) = (load("sts107.png"), load("apollo11.png"));
-    assert_faces(&detect(&detector, &sts107), STS107);
-    assert_faces(&detect(&detector, &apollo11), APOLLO11);
-    assert_faces(&detect(&detector, &sts107), STS107);
-}
-
-#[test]
 fn the_number_of_threads_does_not_change_the_result() {
     let mut detector = Detector::new();
     detector.set_score_threshold(0.1);

@@ -168,7 +168,6 @@ def main():
     parser.add_argument("--coreml", action="store_true", help="use the GPU of a Mac (wrong results for retinaface_r50)")
     parser.add_argument("--threads", type=int, default=os.cpu_count())
     parser.add_argument("--time", type=int, metavar="N", help="measure the time for N images")
-    parser.add_argument("--limit", type=int, help="only use the first N images")
     args = parser.parse_args()
 
     paths = sorted(IMAGES.glob("*/*.jpg"))
@@ -200,7 +199,7 @@ def main():
         detectors = [load(1) for _ in range(workers)]
 
         def work(worker):
-            for path in paths[: args.limit][worker::workers]:
+            for path in paths[worker::workers]:
                 faces = detectors[worker](cv2.imread(str(path)), size)
                 output = DATA / "predictions" / spec / path.parent.name / f"{path.stem}.txt"
                 output.parent.mkdir(parents=True, exist_ok=True)

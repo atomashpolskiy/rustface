@@ -20,13 +20,15 @@ from scipy.io import loadmat
 DATA = Path(__file__).parent / "data"
 TOOLS = DATA / "eval_tools/eval_tools"
 SUBSETS = ["easy", "medium", "hard"]
+# Of a detection and a face
+MIN_OVERLAP = 0.5
 # Heights of faces in pixels, in the original images, which are 1024 pixels wide.
 SIZES = [(10, 20), (20, 40), (40, 80), (80, 160), (160, 10000)]
 # Determines the score threshold for the recall by height.
 FALSE_POSITIVES_PER_IMAGE = 0.1
 
 
-def load_ground_truth():
+def load_ground_truth(min_size):
     """Returns a list of (event, image, boxes, {subset: mask of the faces that count})."""
     mats = {s: loadmat(TOOLS / f"ground_truth/wider_{s}_val.mat") for s in SUBSETS}
     mat = mats["hard"]
@@ -39,15 +41,17 @@ def load_ground_truth():
                 masks[subset] = np.zeros(len(boxes), bool)
                 # Indices start at 1.
                 masks[subset][mats[subset]["gt_list"][e, 0][i, 0].ravel().astype(int) - 1] = True
+                masks[subset] &= boxes[:, 2:].max(axis=1, initial=0) >= min_size
             images.append((str(event[0]), str(name[0]), boxes, masks))
     return images
 
 
-def load_predictions(directory, images):
+def load_predictions(directory, images, min_size):
     predictions = []
     for event, name, _, _ in images:
         # A missing file is an error, as it means that the detector did not process all images.
         values = np.array((directory / event / f"{name}.txt").read_text().split(), float).reshape(-1, 5)
+        values = values[values[:, 2:4].max(axis=1, initial=0) >= min_size]
         predictions.append(values[np.argsort(-values[:, 4], kind="stable")])
     return predictions
 
@@ -67,7 +71,7 @@ def voc_ap(recall, precision):
     return float(np.sum(np.diff(recall) * precision[1:]))
 
 
-def evaluate(images, predictions, min_overlap, thresholds):
+def evaluate(images, predictions, thresholds):
     """Returns the AP for each subset, the recall by height, and the precision and recall at the thresholds."""
     scores = np.concatenate([p[:, 4] for p in predictions])
     order = np.argsort(-scores, kind="stable")
@@ -84,7 +88,7 @@ def evaluate(images, predictions, min_overlap, thresholds):
             continue
         iou = overlaps(predicted[:, :4], boxes)
         best = iou.argmax(axis=1)
-        matches.append(np.where(iou[np.arange(len(best)), best] >= min_overlap, best, -1))
+        matches.append(np.where(iou[np.arange(len(best)), best] >= MIN_OVERLAP, best, -1))
 
     ap, at_threshold = {}, {}
     for subset in SUBSETS:
@@ -114,9 +118,10 @@ def evaluate(images, predictions, min_overlap, thresholds):
 
     # This uses the last subset, which has all of the faces that are part of the others.
     end = np.searchsorted(total - tp, FALSE_POSITIVES_PER_IMAGE * len(images), side="right") - 1
-    by_height = [
-        np.mean(face_scores[(heights >= low) & (heights < high)] >= scores[end - 1]) for low, high in SIZES
-    ]
+    by_height = []
+    for low, high in SIZES:
+        found = face_scores[(heights >= low) & (heights < high)] >= scores[end - 1]
+        by_height.append(found.mean() if len(found) else np.nan)
     return ap, by_height, at_threshold
 
 
@@ -142,19 +147,19 @@ def leaderboard():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("predictions", nargs="*", type=Path)
-    parser.add_argument("--iou", type=float, default=0.5)
+    parser.add_argument("--min-size", type=int, default=0, help="only use faces of which the largest side is at least this")
     parser.add_argument("--threshold", type=float, action="append", default=[], help="show precision and recall")
     parser.add_argument("--leaderboard", action="store_true")
     args = parser.parse_args()
     if args.leaderboard:
         return leaderboard()
 
-    images = load_ground_truth()
+    images = load_ground_truth(args.min_size)
     print("| Detector | Easy | Medium | Hard | " + " | ".join(f"{a}-{b if b < 10000 else ''} px" for a, b in SIZES) + " |")
     print("| --- |" + " ---: |" * (3 + len(SIZES)))
     for directory in args.predictions:
-        predictions = load_predictions(directory, images)
-        ap, by_height, at_threshold = evaluate(images, predictions, args.iou, args.threshold)
+        predictions = load_predictions(directory, images, args.min_size)
+        ap, by_height, at_threshold = evaluate(images, predictions, args.threshold)
         print(f"| {directory.name} | " + " | ".join(f"{100 * v:.1f}" for v in [*ap.values(), *by_height]) + " |", flush=True)
         for i, threshold in enumerate(args.threshold):
             for subset in SUBSETS:

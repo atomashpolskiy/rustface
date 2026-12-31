@@ -3,9 +3,9 @@
 //! Usage: widerface <images-dir> <output-dir> [max-side | xFACTOR | minSIZE]
 //!        widerface --time <images-dir> <number-of-images> [max-side | xFACTOR | minSIZE]
 //!
-//! Images are used at their original size by default. They can also be resized to fit in a square of
-//! `max-side` pixels, or by a factor, such as `x2`. Predictions refer to the original image. A value such as `min60` sets
-//! the minimum size of the faces.
+//! Images are used at their original size by default. They can also be resized to fit in a square of `max-side` pixels, or
+//! by a factor, such as `x2`. Predictions refer to the original image. A value such as `min60` sets the minimum size of
+//! the faces.
 //!
 //! Set the environment variable `THREADS` to limit the number of threads for each image when measuring the time.
 
