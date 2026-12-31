@@ -48,7 +48,8 @@ impl Detector {
 
     /// Set the minimum score of the faces to return, from 0 to 1. The default is 0.8.
     ///
-    /// A lower value finds more faces, but also more things that are not a face.
+    /// A lower value finds more faces, but also more things that are not a face. Values near 0 make detection far slower
+    /// for large images, as there are many overlapping results to compare.
     ///
     /// # Panics
     ///

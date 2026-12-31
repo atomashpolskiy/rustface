@@ -22,8 +22,11 @@ The difference with 0.1.7 is the largest if you use multiple threads, which is t
 If you upgrade from 0.2.0 and use x86 CPUs, compile your program for `x86-64-v3` to avoid most of the slowdown. This is
 also worth it if you upgrade from 0.1.7. The README explains how.
 
-Detection needs less memory than in 0.1.7. Compared to 0.2.0 with a minimum of 40 pixels, it needs about 2 to 3 times as
-much for small images, and less for large photos.
+Detection needs far less memory than in 0.1.7 for large photos, and up to about 1.5 times as much for small images.
+Compared to 0.2.0, it needs about 2 to 5 times as much for small images. Large photos need slightly more, or less if you
+use `set_min_face_size(40)`.
+
+Debug builds are slower than with 0.2.0, but not than with 0.1.7. The README explains how to make them fast.
 
 ### Upgrading from 0.1.7
 
@@ -53,8 +56,8 @@ let faces = detector.detect(&ImageData::from_rgb(&rgb, rgb.width(), rgb.height()
 2. Use color images if you have them, as these give better results. Use `ImageData::from_gray` if you do not.
 3. Remove `set_score_thresh`. Start with the default threshold, and only use `set_score_threshold` if you find too many or
    too few faces. Scores are now from 0 to 1, so old values such as 2.0 can not be converted.
-4. Remove the calls to `set_window_size`, `set_slide_window_step`, `set_pyramid_scale_factor` and `set_max_face_size`.
-   There is no replacement, as the new model does not need them.
+4. Remove the calls to `set_window_size`, `set_slide_window_step` and `set_pyramid_scale_factor`. The new model does not
+   need them. If you used `set_max_face_size`, leave out larger faces yourself, using `FaceInfo::bbox`.
 5. Check your value for `set_min_face_size`. **It had no effect in 0.1.7, but now smaller faces are left out.** Remove it to
    find all faces, or use 40 to find faces of about the same size as before.
 6. Positions, sizes and scores of faces are now `f32`. Round them if you need whole pixels, and note that a face can be
