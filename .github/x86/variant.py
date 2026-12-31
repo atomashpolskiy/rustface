@@ -8,7 +8,7 @@ for part in variant.split("-"):
         continue
     start = source.index(functions[part[:2]])
     end = source.index("\n    }\n", start)
-    body, count = re.subn(r"\bPIXELS\b", part[2:], source[start:end])
+    body, count = re.subn(r"\b(POINTWISE_)?PIXELS\b", part[2:], source[start:end])
     assert count, part
     source = source[:start] + body + source[end:]
 open(path, "w").write(source)
