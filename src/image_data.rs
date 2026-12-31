@@ -80,70 +80,64 @@ impl<'a> ImageData<'a> {
 }
 
 /// An image, or a smaller version of it that is the result of some tasks.
-#[derive(Clone, Copy)]
-pub enum Image<'a> {
-    Original(ImageData<'a>),
-    Smaller {
-        rows: Rows,
-        width: usize,
-        height: usize,
-        format: Format,
-    },
+#[derive(Clone)]
+pub struct Image<'a> {
+    /// The pixels, unless they are the result of tasks.
+    original: Option<ImageData<'a>>,
+    rows: Rows,
+    width: usize,
+    format: Format,
 }
 
 impl<'a> Image<'a> {
-    pub fn width(&self) -> usize {
-        match *self {
-            Image::Original(image) => image.width as usize,
-            Image::Smaller { width, .. } => width,
+    pub fn new(image: ImageData<'a>, tasks: &Tasks<'a, TaskResult>) -> Self {
+        Image {
+            original: Some(image),
+            rows: tasks.divide(image.height as usize),
+            width: image.width as usize,
+            format: image.format,
         }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
     }
 
     pub fn height(&self) -> usize {
-        match *self {
-            Image::Original(image) => image.height as usize,
-            Image::Smaller { height, .. } => height,
-        }
+        self.rows.count()
     }
 
-    fn format(&self) -> Format {
-        match *self {
-            Image::Original(image) => image.format,
-            Image::Smaller { format, .. } => format,
-        }
+    pub fn rows(&self) -> &Rows {
+        &self.rows
     }
 
     /// The tasks that compute some rows.
-    pub fn tasks(&self, range: Range<usize>) -> Range<usize> {
-        match self {
-            Image::Original(_) => 0..0,
-            Image::Smaller { rows, .. } => rows.tasks(range),
+    pub fn tasks(&self, rows: Range<usize>) -> Range<usize> {
+        match self.original {
+            Some(_) => 0..0,
+            None => self.rows.tasks(rows),
         }
     }
 
     /// Returns row `y`, given the result of its task.
-    fn row<'r>(&'r self, results: &'r Inputs<TaskResult>, y: usize) -> &'r [u8] {
-        match self {
-            Image::Original(image) => image.row(y),
-            Image::Smaller {
-                rows,
-                width,
-                format,
-                ..
-            } => {
-                let (TaskResult::Pixels(pixels), y) = rows.find(results, y) else {
-                    unreachable!("the task computes something else");
-                };
-                let stride = width * format.bytes_per_pixel();
-                &pixels[y * stride..][..stride]
-            }
+    fn row<'r>(&self, results: &'r Inputs<TaskResult>, y: usize) -> &'r [u8]
+    where
+        'a: 'r,
+    {
+        if let Some(image) = self.original {
+            return image.row(y);
         }
+        let (TaskResult::Pixels(pixels), y) = self.rows.find(results, y) else {
+            unreachable!("the task computes something else");
+        };
+        let stride = self.width * self.format.bytes_per_pixel();
+        &pixels[y * stride..][..stride]
     }
 
     /// Copy a row to pixels of red, green and blue.
     pub fn read_row(&self, results: &Inputs<TaskResult>, y: usize, dest: &mut [f32]) {
         let row = self.row(results, y);
-        match self.format() {
+        match self.format {
             Format::Rgb => {
                 for (dest, &value) in dest.iter_mut().zip(row) {
                     *dest = f32::from(value);
@@ -159,50 +153,58 @@ impl<'a> Image<'a> {
 
     /// Add tasks that make the image smaller by a factor of at least 1. Each pixel becomes the average of the area that
     /// it covers. Pixels at the right and bottom that do not add up to a whole pixel are left out.
-    pub fn shrink(self, tasks: &mut Tasks<'a, TaskResult>, factor: f32) -> Image<'a> {
+    pub fn shrink(&self, tasks: &mut Tasks<'a, TaskResult>, factor: f32) -> Image<'a> {
         let divide = |length: usize| ((length as f32 / factor) as usize).max(1);
-        let (width, height) = (divide(self.width()), divide(self.height()));
-        let format = self.format();
-        let bytes = format.bytes_per_pixel();
+        let (width, height) = (divide(self.width), divide(self.height()));
+        let bytes = self.format.bytes_per_pixel();
         let columns: Arc<[Span]> = (0..width)
-            .map(|x| Span::new(x, factor, self.width()))
+            .map(|x| Span::new(x, factor, self.width))
             .collect();
-        let rows = tasks.divide(height);
-        for output_rows in rows.split() {
-            let spans: Vec<_> = output_rows
-                .map(|y| Span::new(y, factor, self.height()))
-                .collect();
-            let input_rows = spans[0].first..spans[spans.len() - 1].last + 1;
-            let columns = Arc::clone(&columns);
-            tasks.add(self.tasks(input_rows), move |results| {
-                let mut pixels = Vec::with_capacity(spans.len() * width * bytes);
-                let mut sums = vec![0.0; self.width() * bytes];
-                for span in &spans {
-                    sums.fill(0.0);
-                    for (y, weight) in span.weights() {
-                        let row = self.row(results, y);
-                        for (sum, &value) in sums.iter_mut().zip(row) {
-                            *sum += weight * f32::from(value);
+        let input_rows = |rows: Range<usize>| {
+            let span = |y| Span::new(y, factor, self.height());
+            span(rows.start).first..span(rows.end - 1).last + 1
+        };
+        let rows = self
+            .rows
+            .divide_output(height, tasks.next_index(), input_rows);
+        for band in rows.bands() {
+            // Go from top to bottom, like the tasks that use the pixels, so few of them have to be in memory.
+            let mut previous = None;
+            for output_rows in band {
+                let image = self.clone();
+                let columns = Arc::clone(&columns);
+                let inputs = self.tasks(input_rows(output_rows.clone()));
+                let index = tasks.next_index();
+                tasks.add(previous, inputs, move |results| {
+                    let mut pixels = Vec::with_capacity(output_rows.len() * width * bytes);
+                    let mut sums = vec![0.0; image.width * bytes];
+                    for y in output_rows {
+                        sums.fill(0.0);
+                        for (y, weight) in Span::new(y, factor, image.height()).weights() {
+                            for (sum, &value) in sums.iter_mut().zip(image.row(results, y)) {
+                                *sum += weight * f32::from(value);
+                            }
+                        }
+                        for column in &*columns {
+                            for color in 0..bytes {
+                                let sum: f32 = column
+                                    .weights()
+                                    .map(|(x, weight)| weight * sums[x * bytes + color])
+                                    .sum();
+                                pixels.push((sum + 0.5) as u8);
+                            }
                         }
                     }
-                    for column in &*columns {
-                        for color in 0..bytes {
-                            let sum: f32 = column
-                                .weights()
-                                .map(|(x, weight)| weight * sums[x * bytes + color])
-                                .sum();
-                            pixels.push((sum + 0.5) as u8);
-                        }
-                    }
-                }
-                TaskResult::Pixels(pixels)
-            });
+                    TaskResult::Pixels(pixels)
+                });
+                previous = Some(index);
+            }
         }
-        Image::Smaller {
+        Image {
+            original: None,
             rows,
             width,
-            height,
-            format,
+            format: self.format,
         }
     }
 }
@@ -254,7 +256,7 @@ mod tests {
 
     fn shrink(image: ImageData, factor: f32) -> (Vec<u8>, usize, usize) {
         let mut tasks = Tasks::new(2);
-        let smaller = Image::Original(image).shrink(&mut tasks, factor);
+        let smaller = Image::new(image, &tasks).shrink(&mut tasks, factor);
         let pixels = tasks.run().into_iter().flat_map(|result| match result {
             TaskResult::Pixels(pixels) => pixels,
             _ => unreachable!(),
