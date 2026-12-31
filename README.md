@@ -80,6 +80,8 @@ rustflags = ["-C", "target-cpu=x86-64-v3"]
 Your program then only runs on x86 CPUs that have these instructions. Most of those since about 2015 do, but some budget
 models do not. Other CPUs, such as those of recent Macs, do not need this.
 
+Without this, detection is still 2.6 to 10 times as fast as in version 0.1.7, but slower than in 0.2.0.
+
 ## Demo
 
 [`examples/image_demo.rs`](https://github.com/atomashpolskiy/rustface/blob/master/examples/image_demo.rs) draws a rectangle around each face, and saves the result to `faces.png`. Run it from a clone of this repository:
@@ -95,12 +97,13 @@ per image on an Apple M1 Pro. These images are 1024 pixels wide.
 
 | | Smallest faces | Easy | Medium | Hard | 1 thread | 8 threads | Memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rustface 0.1.7 (SeetaFace) | 40 pixels | 69.5 | 59.3 | 27.2 | 180 ms | 390 ms | 15 MB |
 | Rustface 0.2 (SeetaFace) | 40 pixels | 69.4 | 59.3 | 27.2 | 33 ms | 7 ms | 5 MB |
 | Rustface, `set_min_face_size(40)` | 40 pixels | 93.2 | 68.8 | 28.8 | 28 ms | 6 ms | 8 MB |
 | **Rustface, default** | 10 to 20 pixels | 90.8 | 89.3 | 81.1 | 44 ms | 10 ms | 13 MB |
 
-Compare the first two rows to see the difference between the models, as both look for faces of the same size. Most of the
-faces in the hard subset are smaller than that, so only the default finds them.
+The first three rows are for faces of the same size, so compare those to see the difference between the models. Most of
+the faces in the hard subset are smaller than 40 pixels, so only the default finds them.
 
 The memory is the most that detection uses at the same time with 8 threads, in addition to the image itself. Your
 operating system may show more, as programs often keep memory that they no longer use.
@@ -119,6 +122,7 @@ are the time and memory for a photo of 12 megapixels on an Apple M1 Pro:
 | Rustface | none (default) | 610 ms | 115 ms | 74 MB |
 | Rustface | 40 pixels | 400 ms | 76 ms | 51 MB |
 | Rustface 0.2 | 40 pixels | 430 ms | 88 ms | 64 MB |
+| Rustface 0.1.7 | 40 pixels | 2230 ms | 4390 ms | 194 MB |
 | Rustface | 60 pixels | 180 ms | 36 ms | 28 MB |
 | Rustface | 120 pixels | 48 ms | 11 ms | 11 MB |
 | Rustface | 240 pixels | 13 ms | 4 ms | 4 MB |
@@ -144,9 +148,17 @@ are the times for a photo of 12 megapixels on an AMD EPYC 7763:
 | Rustface | none (default) | 1560 ms | 750 ms | 720 ms | 340 ms |
 | Rustface | 40 pixels | 960 ms | 480 ms | 480 ms | 230 ms |
 | Rustface 0.2 | 40 pixels | 920 ms | 410 ms | 850 ms | 360 ms |
+| Rustface 0.1.7 | 40 pixels | 5400 ms | 5900 ms | 5200 ms | 5600 ms |
 
-For 2 photos at 4 sizes, on 5 types of CPUs, a minimum of 40 pixels takes 0.6 to 1.5 times as long as version 0.2 with the
-default build settings, and 0.3 to 0.8 times with `x86-64-v3`.
+This is how many times as fast detection is as in earlier versions, for 2 photos at 4 sizes on 4 (0.1.7) and 6
+(0.2.0) types of CPUs:
+
+| | Minimum size | 0.1.7 | 0.2.0 |
+| --- | ---: | ---: | ---: |
+| Default build settings | none (default) | 2.6 to 10 | 0.4 to 0.8 |
+| Default build settings | 40 pixels | 4.5 to 20 | 0.7 to 1.7 |
+| `x86-64-v3` | none (default) | 6 to 22 | 0.8 to 1.7 |
+| `x86-64-v3` | 40 pixels | 9 to 40 | 1.3 to 3.2 |
 
 ## Authors
 
