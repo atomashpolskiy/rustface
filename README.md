@@ -80,10 +80,10 @@ rustflags = ["-C", "target-cpu=x86-64-v3"]
 Your program then only runs on x86 CPUs that have these instructions. Most of those since about 2015 do, but some budget
 models do not. Other CPUs, such as those of recent Macs, do not need this.
 
+Without this setting, detection on x86 CPUs is still 2.6 to 10 times as fast as in version 0.1.7, but slower than in 0.2.0.
+
 If the environment variable `RUSTFLAGS` is set, which is common in CI, Cargo ignores these flags. Add them to that variable
 instead.
-
-Without this, detection is still 2.6 to 10 times as fast as in version 0.1.7, but slower than in 0.2.0.
 
 ### Debug builds
 
@@ -163,15 +163,8 @@ are the times for a photo of 12 megapixels on an AMD EPYC 7763:
 | Rustface 0.2 | 40 pixels | 920 ms | 410 ms | 850 ms | 360 ms |
 | Rustface 0.1.7 | 40 pixels | 5400 ms | 5900 ms | 5200 ms | 5600 ms |
 
-This is how many times as fast detection is as in earlier versions, for 2 photos at 4 sizes on 4 (0.1.7) and 6
-(0.2.0) types of CPUs:
-
-| | Minimum size | 0.1.7 | 0.2.0 |
-| --- | ---: | ---: | ---: |
-| Default build settings | none (default) | 2.6 to 10 | 0.4 to 0.8 |
-| Default build settings | 40 pixels | 4.5 to 20 | 0.7 to 1.7 |
-| `x86-64-v3` | none (default) | 6 to 22 | 0.8 to 1.7 |
-| `x86-64-v3` | 40 pixels | 9 to 40 | 1.3 to 3.2 |
+The [changelog](https://github.com/atomashpolskiy/rustface/blob/master/CHANGELOG.md) has the differences with earlier
+versions for other images and CPUs.
 
 ## Authors
 
