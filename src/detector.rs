@@ -1,5 +1,8 @@
-use crate::network::{FeatureMap, Network};
-use crate::parallel::join;
+use std::thread;
+
+use crate::image_data::Image;
+use crate::network::{Network, NetworkOutput, TaskResult};
+use crate::tasks::Tasks;
 use crate::{FaceInfo, ImageData, Landmarks, Rectangle};
 
 const DEFAULT_SCORE_THRESHOLD: f32 = 0.8;
@@ -9,17 +12,21 @@ const MAX_OVERLAP: f32 = 0.45;
 
 /// The network does not recognize faces that are much larger than this. To find those, images of which both sides are
 /// larger are also searched at half the size, repeatedly.
-const MAX_SIZE: u32 = 480;
+const MAX_SIZE: usize = 480;
 
 /// If the minimum size of the faces is larger than this, the image is made smaller such that it becomes this. The
 /// network can find faces of 10 pixels, but misses many of those below about 30 pixels.
 const MIN_RELIABLE_FACE_SIZE: f32 = 30.0;
+
+/// The number of pixels for which it is worth starting another thread.
+const PIXELS_PER_THREAD: usize = 10_000;
 
 /// Finds faces in images. A detector can be shared between threads.
 pub struct Detector {
     network: Network,
     score_threshold: f32,
     min_face_size: u32,
+    threads: usize,
 }
 
 impl Default for Detector {
@@ -35,6 +42,7 @@ impl Detector {
             network: Network::new(),
             score_threshold: DEFAULT_SCORE_THRESHOLD,
             min_face_size: 0,
+            threads: thread::available_parallelism().map_or(1, |threads| threads.get()),
         }
     }
 
@@ -57,60 +65,62 @@ impl Detector {
     /// rectangle around a face. The default is 0.
     ///
     /// Values above 30 make detection faster, as they allow for making the image smaller: about 3 times for a value of
-    /// 60, and 10 times for 120. Some faces that are not much larger than the minimum are not found because of
-    /// this.
+    /// 60, and 10 times for 120. Some faces that are not much larger than the minimum are not found because of this.
     pub fn set_min_face_size(&mut self, size: u32) {
         self.min_face_size = size;
+    }
+
+    /// Set the maximum number of threads to use for an image, including the one that calls `detect`. The default is the
+    /// number of CPU cores that are available to the program. Small images use fewer threads.
+    ///
+    /// If you handle many images at the same time, a single thread for each of them is the most efficient.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `threads` is 0.
+    pub fn set_max_threads(&mut self, threads: usize) {
+        assert!(threads > 0, "At least one thread is needed");
+        self.threads = threads;
     }
 
     /// Find the faces in an image. Those with the highest score come first.
     pub fn detect(&self, image: &ImageData<'_>) -> Vec<FaceInfo> {
         let min_size = self.min_face_size as f32;
-        let factor = min_size / MIN_RELIABLE_FACE_SIZE;
-        let faces = if factor > 1.0 {
-            self.detect_in_smaller_image(image, factor, factor)
-        } else {
-            self.detect_at_scale(image, 1.0)
-        };
-        let mut faces = non_maximum_suppression(faces);
+        let first_factor = (min_size / MIN_RELIABLE_FACE_SIZE).max(1.0);
+        let pixels = image.width() as f32 * image.height() as f32 / first_factor.powi(2);
+        let threads = self.threads.min(1 + pixels as usize / PIXELS_PER_THREAD);
+        let mut tasks = Tasks::new(threads);
+
+        let mut image = Image::Original(*image);
+        if first_factor > 1.0 {
+            image = image.shrink(&mut tasks, first_factor);
+        }
+        // Each with the size of the original image relative to it
+        let mut images = vec![(image, first_factor)];
+        while image.width().min(image.height()) > MAX_SIZE {
+            image = image.shrink(&mut tasks, 2.0);
+            images.push((image, images[images.len() - 1].1 * 2.0));
+        }
+        // Tasks that are added last go first. Those for the largest image take most of the time.
+        for (image, scale) in images.into_iter().rev() {
+            self.network.add_tasks(&mut tasks, image, move |output| {
+                self.find_faces(&output, scale)
+            });
+        }
+
+        let faces = tasks.run().into_iter().flat_map(|result| match result {
+            TaskResult::Faces(faces) => faces,
+            _ => unreachable!("the results of all other tasks are used"),
+        });
+        let mut faces = non_maximum_suppression(faces.collect());
         faces.retain(|face| face.bbox.width.max(face.bbox.height) >= min_size);
         faces
     }
 
-    /// `scale` is the size of the original image, relative to the smaller one.
-    fn detect_in_smaller_image(
-        &self,
-        image: &ImageData<'_>,
-        factor: f32,
-        scale: f32,
-    ) -> Vec<FaceInfo> {
-        let pixels = image.shrink(factor);
-        self.detect_at_scale(&image.with_smaller_size(&pixels, factor), scale)
-    }
-
-    /// `scale` is the size of the original image, relative to this one.
-    fn detect_at_scale(&self, image: &ImageData<'_>, scale: f32) -> Vec<FaceInfo> {
-        let (mut faces, larger_faces) = join(
-            || {
-                let mut faces = Vec::new();
-                for (output, stride) in self.network.apply(image).iter().zip([8.0, 16.0, 32.0]) {
-                    self.decode(output, stride * scale, &mut faces);
-                }
-                faces
-            },
-            || {
-                if image.width().min(image.height()) <= MAX_SIZE {
-                    return Vec::new();
-                }
-                self.detect_in_smaller_image(image, 2.0, scale * 2.0)
-            },
-        );
-        faces.extend(larger_faces);
-        faces
-    }
-
-    fn decode(&self, output: &FeatureMap, stride: f32, faces: &mut Vec<FaceInfo>) {
-        for (y, row) in output.rows().enumerate() {
+    fn find_faces(&self, output: &NetworkOutput, scale: f32) -> Vec<FaceInfo> {
+        let mut faces = Vec::new();
+        let stride = output.stride as f32 * scale;
+        for (y, row) in (output.first_row..).zip(output.data.chunks_exact(output.width)) {
             for (x, values) in row.iter().enumerate() {
                 let &[
                     class,
@@ -148,6 +158,7 @@ impl Detector {
                 });
             }
         }
+        faces
     }
 }
 

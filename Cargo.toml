@@ -19,9 +19,6 @@ exclude = [
 edition = "2024"
 rust-version = "1.93"
 
-[dependencies]
-rayon = { version = "1.10", optional = true }
-
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
@@ -39,6 +36,3 @@ lto = true
 # Detection is far too slow without optimizations. Overflow checks stay enabled.
 [profile.dev]
 opt-level = 2
-
-[features]
-default = ["rayon"]

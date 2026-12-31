@@ -200,6 +200,22 @@ fn a_detector_can_be_reused_for_images_of_different_sizes() {
 }
 
 #[test]
+fn the_number_of_threads_does_not_change_the_result() {
+    let mut detector = Detector::new();
+    detector.set_score_threshold(0.1);
+    let scientists = load("scientists.jpg");
+    for (width, height) in [(1666, 577), (500, 33), (41, 300), (333, 222)] {
+        let image = imageops::crop_imm(&scientists, 0, 0, width, height).to_image();
+        detector.set_max_threads(1);
+        let expected = detect(&detector, &image);
+        for threads in [2, 3, 8, 50] {
+            detector.set_max_threads(threads);
+            assert_eq!(detect(&detector, &image), expected, "{threads} threads");
+        }
+    }
+}
+
+#[test]
 fn small_and_blank_images_do_not_contain_faces() {
     let mut detector = Detector::new();
     for min_face_size in [0, 50, 1000] {
@@ -257,6 +273,12 @@ fn min_face_size_is_respected() {
 #[should_panic(expected = "Illegal threshold")]
 fn score_threshold_has_to_be_a_number() {
     Detector::new().set_score_threshold(f32::NAN);
+}
+
+#[test]
+#[should_panic(expected = "At least one thread")]
+fn there_has_to_be_a_thread() {
+    Detector::new().set_max_threads(0);
 }
 
 #[test]
