@@ -35,7 +35,7 @@ Rustface finds faces in images, and the position of the eyes, nose and mouth of 
 included, and the crate has no unsafe code and no dependencies.
 
 Versions up to 0.2 use SeetaFace instead. It finds far fewer faces, and does not look for those smaller than 40 pixels.
-This version does so by default, which takes more time. With the same minimum size, it is [faster](#accuracy).
+This version does so by default, which takes more time. See the [comparison](#accuracy) for the same minimum size.
 
 ## Usage
 
@@ -60,8 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 * Faces have to be at least 10 to 20 pixels high. Enlarge the image first if you need to find smaller ones.
-* The time and memory that are needed are proportional to the number of pixels. Use `set_min_face_size` if you do not
-  need to find small faces, as this makes detection [much faster](#performance).
+* The time is proportional to the number of pixels. Use `set_min_face_size` if you do not need to find small faces, as
+  this makes detection [much faster](#performance).
 * Use `set_score_threshold` to find more faces, at the cost of more false positives.
 
 See the [documentation](https://docs.rs/rustface) for more information.
@@ -91,6 +91,8 @@ faces in the hard subset are smaller than that, so only the default finds them.
 The memory is the most that detection uses at the same time with 8 threads, in addition to the image itself. Your
 operating system may show more, as programs often keep memory that they no longer use.
 
+On x86 CPUs, this version is only faster than version 0.2 with the right [build settings](#x86-cpus).
+
 There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).
 
 ## Performance
@@ -116,10 +118,22 @@ of 82%.
 By default, there is a thread for each CPU core, except for small images. Use `set_max_threads` to limit their number. If
 you handle many images at the same time, a single thread for each of them is the most efficient.
 
-By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is about
-twice as fast when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`.
-
 Run the benchmarks using `cargo bench`.
+
+### x86 CPUs
+
+By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is about
+twice as fast when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`. These are the times for a photo
+of 12 megapixels on an AMD EPYC 7763:
+
+| | Minimum size | 1 thread | 4 threads | 1 thread, `x86-64-v3` | 4 threads, `x86-64-v3` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rustface | none (default) | 1560 ms | 750 ms | 720 ms | 340 ms |
+| Rustface | 40 pixels | 960 ms | 480 ms | 480 ms | 230 ms |
+| Rustface 0.2 | 40 pixels | 920 ms | 410 ms | 850 ms | 360 ms |
+
+For other images and CPUs, a minimum of 40 pixels takes 0.6 to 1.5 times as long as version 0.2 with the default build
+settings, and 0.3 to 0.8 times with `x86-64-v3`.
 
 ## Authors
 
