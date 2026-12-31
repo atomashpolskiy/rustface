@@ -11,7 +11,8 @@ Images are 1024 pixels wide. They are used at that size, or resized to fit in 64
 | Detector | Parameters | Image size | Easy | Medium | Hard | 1 thread | 8 threads |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | **Rustface** | 0.07 M | 640 | 90.3 | 87.3 | 70.1 | 11 ms | 3 ms |
-| **Rustface** | 0.07 M | original | 90.8 | 89.3 | 81.1 | 43 ms | 10 ms |
+| **Rustface** | 0.07 M | original | 90.8 | 89.3 | 81.1 | 44 ms | 10 ms |
+| **Rustface**, faces from 40 pixels | 0.07 M | original | 93.2 | 68.8 | 28.8 | 28 ms | 6 ms |
 | Rustface 0.2 (SeetaFace) | | 640 | 61.3 | 40.0 | 16.7 | 11 ms | 3 ms |
 | Rustface 0.2 (SeetaFace) | | original | 69.4 | 59.3 | 27.2 | 33 ms | 7 ms |
 | Rustface 0.2 (SeetaFace) | | enlarged 2x | 69.2 | 65.6 | 40.7 | 130 ms | 28 ms |
@@ -41,6 +42,9 @@ MogFace: 97.1 / 96.6 / 93.8.
 Times exclude decoding and resizing the image, and vary by about 10%. YuNet and the Haar cascade run on OpenCV, and the
 others on ONNX Runtime. Times of the latter with 8 threads varied too much to include them.
 
+Version 0.2 does not look for faces smaller than 40 pixels. Most faces of the hard subset are smaller, so the row with the
+same minimum is the one to compare it with.
+
 Rustface uses the weights of YuNet-n. Unlike OpenCV, it also searches larger images at half the size. This makes no
 difference for most of the images of 640 pixels.
 
@@ -65,7 +69,7 @@ afterwards.
 
 | Minimum | Recall | Precision | Recall without minimum | 1 thread | 8 threads |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| none | | | | 43 ms | 10 ms |
+| none | | | | 44 ms | 10 ms |
 | 40 | 78.7% | 98.0% | 79.9% | 28 ms | 6 ms |
 | 60 | 79.1% | 98.5% | 81.7% | 11 ms | 3 ms |
 | 120 | 78.5% | 99.3% | 83.9% | 3 ms | 1.3 ms |
