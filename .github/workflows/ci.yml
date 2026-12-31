@@ -18,7 +18,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         # The latter is the minimum supported version, see Cargo.toml.
-        toolchain: [stable, "1.88"]
+        toolchain: [stable, "1.93"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

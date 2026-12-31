@@ -17,7 +17,7 @@ exclude = [
     "/tests",
 ]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.93"
 
 [dependencies]
 rayon = { version = "1.10", optional = true }

@@ -13,6 +13,7 @@ Detection takes up to 1.5 times as long for images at the same size. Use version
   give better results.
 * Scores are numbers from 0 to 1, and `set_score_threshold` replaces `set_score_thresh`.
 * Rectangles consist of floating-point numbers, and are not square.
+* Requires Rust 1.93.
 * The default of `set_min_face_size` is 0 instead of 40. Values above 30 make detection faster.
 * Removed the other settings of the detector, and the methods that modify a `FaceInfo` or `Rectangle`.
 
