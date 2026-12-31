@@ -1,0 +1,19 @@
+name: x86 benchmark (temporary)
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: lscpu | grep -E "Model name|^CPU\(s\)|L[123]|Flags" | sed -E 's/(Flags:).*(avx2).*/\1 has avx2/'
+      - run: grep -o -w -E "fma|avx512f|avx512vl|avx512bw|avx512dq|avx512cd" /proc/cpuinfo | sort -u
+      - run: python3 -m pip install -q pillow
+      - run: bash .github/x86/run.sh "base pw2 pw3 dw2 im2 pw2-dw2" "x86-64 x86-64-v2 x86-64-v3" "lto default"
