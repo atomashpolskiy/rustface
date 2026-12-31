@@ -23,10 +23,11 @@
 //! Your program then only runs on x86 CPUs that have these instructions. Most of those since about 2015 do, but some
 //! budget models do not. Other CPUs, such as those of recent Macs, do not need this.
 //!
+//! Without this setting, detection on x86 CPUs is still 2.6 to 10 times as fast as in version 0.1.7, but slower than in
+//! 0.2.0.
+//!
 //! If the environment variable `RUSTFLAGS` is set, which is common in CI, Cargo ignores these flags. Add them to that
 //! variable instead.
-//!
-//! Without this, detection is still 2.6 to 10 times as fast as in version 0.1.7, but slower than in 0.2.0.
 //!
 //! # Debug builds
 //!

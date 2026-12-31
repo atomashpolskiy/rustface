@@ -171,9 +171,7 @@ impl<'a> Image<'a> {
             let span = |y| Span::new(y, factor, self.height());
             span(rows.start).first..span(rows.end - 1).last + 1
         };
-        let rows = self
-            .rows
-            .divide_output(height, tasks.next_index(), input_rows);
+        let rows = tasks.divide_output(&self.rows, height, input_rows);
         for band in rows.bands() {
             // Go from top to bottom, like the tasks that use the pixels, so few of them have to be in memory.
             let mut previous = None;
@@ -181,8 +179,7 @@ impl<'a> Image<'a> {
                 let image = self.clone();
                 let columns = Arc::clone(&columns);
                 let inputs = self.tasks(input_rows(output_rows.clone()));
-                let index = tasks.next_index();
-                tasks.add(previous, inputs, move |results| {
+                let index = tasks.add(previous, inputs, move |results| {
                     let mut pixels = Vec::with_capacity(output_rows.len() * width * bytes);
                     let mut sums = vec![0.0; image.width * bytes];
                     for y in output_rows {

@@ -49,20 +49,16 @@ impl<'a, T: Send + Sync> Tasks<'a, T> {
         }
     }
 
-    /// The index of the next task that is added.
-    pub fn next_index(&self) -> usize {
-        self.tasks.len()
-    }
-
     /// Divide the rows of an image. There are more bands than threads, as some threads may be slower than others.
     pub fn divide(&self, rows: usize) -> Rows {
         let bands = match self.threads {
             1 => 1,
             threads => 2 * threads,
         };
+        let rows_per_band = rows.div_ceil(bands);
         let mut parts = Vec::new();
-        for band in (0..rows).step_by(rows.div_ceil(bands)) {
-            let end = (band + rows.div_ceil(bands)).min(rows);
+        for band in (0..rows).step_by(rows_per_band) {
+            let end = (band + rows_per_band).min(rows);
             parts.extend((band..end).step_by(ROWS_PER_TASK).map(|start| Part {
                 start,
                 is_new_band: start == band,
@@ -75,13 +71,68 @@ impl<'a, T: Send + Sync> Tasks<'a, T> {
         }
     }
 
+    /// Divide the rows of a map that is computed from another one, such that each part can be computed as soon as
+    /// possible. The tasks that compute the parts have to be added next, in the same order.
+    ///
+    /// `input_rows` returns the rows of the input that are needed for some rows of the output.
+    pub fn divide_output(
+        &self,
+        input: &Rows,
+        count: usize,
+        input_rows: impl Fn(Range<usize>) -> Range<usize>,
+    ) -> Rows {
+        let mut parts = vec![Part {
+            start: 0,
+            is_new_band: true,
+        }];
+        let (mut band, mut last) = (0, 0);
+        // The first row that does not need the bands above a part, and the first that needs the part itself
+        let (mut independent, mut dependent) = (0, 0);
+        for part in &input.parts[1..] {
+            if part.is_new_band {
+                while independent < count
+                    && input_rows(independent..independent + 1).start < part.start
+                {
+                    independent += 1;
+                }
+                if independent >= band + MIN_ROWS_PER_BAND
+                    && independent + MIN_ROWS_PER_BAND <= count
+                    && input_rows(0..independent).end < input.count
+                {
+                    parts.push(Part {
+                        start: independent,
+                        is_new_band: true,
+                    });
+                    (band, last) = (independent, independent);
+                    continue;
+                }
+            }
+            while dependent < count && input_rows(dependent..dependent + 1).end <= part.start {
+                dependent += 1;
+            }
+            if dependent > last && dependent < count {
+                parts.push(Part {
+                    start: dependent,
+                    is_new_band: false,
+                });
+                last = dependent;
+            }
+        }
+        Rows {
+            count,
+            parts: parts.into(),
+            first_task: self.tasks.len(),
+        }
+    }
+
     /// Add a task that needs the results of earlier ones, given by their indices. It also waits for the task `previous`.
+    /// Returns its index.
     pub fn add(
         &mut self,
         previous: Option<usize>,
         inputs: impl IntoIterator<Item = usize>,
         work: impl FnOnce(&Inputs<T>) -> T + Send + 'a,
-    ) {
+    ) -> usize {
         let index = self.tasks.len();
         let mut missing_inputs = 0;
         for input in inputs {
@@ -99,6 +150,7 @@ impl<'a, T: Send + Sync> Tasks<'a, T> {
             dependents: Vec::new(),
             next: None,
         });
+        index
     }
 
     /// Returns the results that no other task needs, in the order in which the tasks were added.
@@ -248,60 +300,6 @@ impl Rows {
         self.count
     }
 
-    /// Divide the rows of a map that is computed from this one, such that each part can be computed as soon as possible.
-    ///
-    /// `input_rows` returns the rows of this map that are needed for some rows of the other one. `first_task` is the
-    /// index of the task for the first part. The others have to follow it.
-    pub fn divide_output(
-        &self,
-        count: usize,
-        first_task: usize,
-        input_rows: impl Fn(Range<usize>) -> Range<usize>,
-    ) -> Rows {
-        let mut parts = vec![Part {
-            start: 0,
-            is_new_band: true,
-        }];
-        let (mut band, mut last) = (0, 0);
-        // The first row that does not need the bands above a part, and the first that needs the part itself
-        let (mut independent, mut dependent) = (0, 0);
-        for part in &self.parts[1..] {
-            if part.is_new_band {
-                while independent < count
-                    && input_rows(independent..independent + 1).start < part.start
-                {
-                    independent += 1;
-                }
-                if independent >= band + MIN_ROWS_PER_BAND
-                    && independent + MIN_ROWS_PER_BAND <= count
-                    && input_rows(0..independent).end < self.count
-                {
-                    parts.push(Part {
-                        start: independent,
-                        is_new_band: true,
-                    });
-                    (band, last) = (independent, independent);
-                    continue;
-                }
-            }
-            while dependent < count && input_rows(dependent..dependent + 1).end <= part.start {
-                dependent += 1;
-            }
-            if dependent > last && dependent < count {
-                parts.push(Part {
-                    start: dependent,
-                    is_new_band: false,
-                });
-                last = dependent;
-            }
-        }
-        Rows {
-            count,
-            parts: parts.into(),
-            first_task,
-        }
-    }
-
     /// The rows of the parts of each band.
     pub fn bands(&self) -> Vec<Vec<Range<usize>>> {
         let ends = self.parts[1..].iter().map(|part| part.start);
@@ -360,12 +358,13 @@ mod tests {
 
     #[test]
     fn output_is_divided_like_the_input() {
-        let input = Tasks::<()>::new(2).divide(256);
+        let tasks = Tasks::<()>::new(2);
+        let input = tasks.divide(256);
         let parts = |start| vec![start..start + 32, start + 32..start + 64];
         assert_eq!(input.bands(), [0, 64, 128, 192].map(parts));
 
         // Each row needs the ones above and below it, so the bands start later and the other parts end earlier.
-        let output = input.divide_output(256, 0, |rows| {
+        let output = tasks.divide_output(&input, 256, |rows| {
             rows.start.saturating_sub(1)..(rows.end + 1).min(256)
         });
         let expected = [
