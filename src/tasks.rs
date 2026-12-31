@@ -43,17 +43,18 @@ impl<'a, T: Send + Sync> Tasks<'a, T> {
         }
     }
 
-    /// The index of the next task that is added.
-    pub fn next_index(&self) -> usize {
-        self.tasks.len()
-    }
-
-    /// The number of rows that each task should compute. There are more tasks than threads, as some threads may be
-    /// slower than others.
-    pub fn rows_per_task(&self, rows: usize) -> usize {
-        match self.threads {
+    /// Divide some rows into tasks. These have to be the next ones that are added, one for each of `Rows::split`.
+    ///
+    /// There are more tasks than threads, as some threads may be slower than others.
+    pub fn divide(&self, rows: usize) -> Rows {
+        let rows_per_task = match self.threads {
             1 => rows,
             threads => rows.div_ceil(2 * threads).max(MIN_ROWS_PER_TASK),
+        };
+        Rows {
+            count: rows,
+            first_task: self.tasks.len(),
+            rows_per_task,
         }
     }
 
@@ -63,7 +64,7 @@ impl<'a, T: Send + Sync> Tasks<'a, T> {
         inputs: impl IntoIterator<Item = usize>,
         work: impl FnOnce(&Inputs<T>) -> T + Send + 'a,
     ) {
-        let index = self.next_index();
+        let index = self.tasks.len();
         let mut missing_inputs = 0;
         for input in inputs {
             self.tasks[input].dependents.push(index);
@@ -195,11 +196,19 @@ impl<T> Drop for StopOnPanic<'_, '_, T> {
 /// The rows of an image or feature map, which are the results of several tasks.
 #[derive(Clone, Copy)]
 pub struct Rows {
-    pub first_task: usize,
-    pub rows_per_task: usize,
+    count: usize,
+    first_task: usize,
+    rows_per_task: usize,
 }
 
 impl Rows {
+    /// The rows that each of the tasks has to compute.
+    pub fn split(self) -> impl Iterator<Item = Range<usize>> {
+        (0..self.count)
+            .step_by(self.rows_per_task)
+            .map(move |start| start..(start + self.rows_per_task).min(self.count))
+    }
+
     /// The tasks that compute some of the rows.
     pub fn tasks(&self, rows: Range<usize>) -> Range<usize> {
         self.first_task + rows.start / self.rows_per_task

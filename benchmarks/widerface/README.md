@@ -66,8 +66,8 @@ afterwards.
 | Minimum | Recall | Precision | Recall without minimum | 1 thread | 8 threads |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | none | | | | 44 ms | 10 ms |
-| 40 | 78.7% | 98.2% | 79.9% | 28 ms | 6 ms |
-| 60 | 79.1% | 98.6% | 81.7% | 11 ms | 3 ms |
+| 40 | 78.7% | 98.0% | 79.9% | 28 ms | 6 ms |
+| 60 | 79.1% | 98.5% | 81.7% | 11 ms | 3 ms |
 | 120 | 78.5% | 99.3% | 83.9% | 3 ms | 1.3 ms |
 
 ## Comparison with published results
@@ -109,6 +109,13 @@ PREDICTIONS=benchmarks/widerface/data/predictions
 cargo run --release --example widerface $IMAGES $PREDICTIONS/rustface@original
 uv run benchmarks/widerface/detect_onnx.py yunet_n@original scrfd_500m@640
 uv run benchmarks/widerface/evaluate.py $PREDICTIONS/*
+```
+
+For a minimum size of the faces:
+
+```sh
+cargo run --release --example widerface $IMAGES $PREDICTIONS/rustface@min60 min60
+uv run benchmarks/widerface/evaluate.py --min-size 60 --threshold 0.8 $PREDICTIONS/rustface@{original,min60}
 ```
 
 To measure the time per image:
