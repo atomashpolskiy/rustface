@@ -11,8 +11,8 @@ const MAX_OVERLAP: f32 = 0.45;
 /// larger are also searched at half the size, repeatedly.
 const MAX_SIZE: u32 = 480;
 
-/// If the minimum size of the faces is larger than this, the image is made smaller such that it becomes this. The network
-/// can find faces of 10 pixels, but misses many of those below about 30 pixels.
+/// If the minimum size of the faces is larger than this, the image is made smaller such that it becomes this. The
+/// network can find faces of 10 pixels, but misses many of those below about 30 pixels.
 const MIN_RELIABLE_FACE_SIZE: f32 = 30.0;
 
 /// Finds faces in images. A detector can be shared between threads.
@@ -56,8 +56,8 @@ impl Detector {
     /// Set the minimum size of the faces to return, in pixels. This is the largest of the width and height of the
     /// rectangle around a face. The default is 0.
     ///
-    /// Values above 30 make detection faster, as they allow for making the image smaller: about 4 times for a value of
-    /// 60, and more than 10 times for 120. Some faces that are not much larger than the minimum are not found because of
+    /// Values above 30 make detection faster, as they allow for making the image smaller: about 3 times for a value of
+    /// 60, and 10 times for 120. Some faces that are not much larger than the minimum are not found because of
     /// this.
     pub fn set_min_face_size(&mut self, size: u32) {
         self.min_face_size = size;

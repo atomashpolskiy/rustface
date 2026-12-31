@@ -3,7 +3,7 @@
 Uses the YuNet neural network instead of SeetaFace. It finds far more faces: at the default thresholds, the part of the
 faces in the hard subset of WIDER FACE that is found increases from 19% to 59%, with about the same precision (97%).
 
-Detection takes up to 1.5 times as long for images at the same size. Use version 0.2 if speed is more important.
+Detection takes up to 1.4 times as long for images at the same size. Use version 0.2 if speed is more important.
 
 **Breaking changes**
 * The model is included, so there is no need to load a file. `Detector::new` replaces `create_detector`,
