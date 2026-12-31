@@ -1,18 +1,19 @@
 [package]
 name = "rustface"
-description = "Face detection library, based on the C++ SeetaFace engine."
+description = "Face detection library, based on the YuNet neural network."
 version = "0.2.0"
 repository = "https://github.com/atomashpolskiy/rustface"
 readme = "README.md"
-keywords = ["face", "detection"]
+keywords = ["face", "detection", "yunet"]
 categories = ["multimedia::images", "science"]
 authors = ["Andrei Tomashpolskiy <nordmann89@gmail.com>"]
-license = "BSD-2-Clause"
+license = "BSD-2-Clause AND BSD-3-Clause" # the latter is for the model
 exclude = [
     "/.github",
     "/assets",
     "/benchmarks",
     "/examples/widerface.rs",
+    "/model/convert.py",
     "/tests",
 ]
 edition = "2024"

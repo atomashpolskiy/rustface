@@ -1,7 +1,7 @@
 //! Runs the detector on the WIDER FACE validation set, for the benchmark in `benchmarks/widerface`.
 //!
-//! Usage: widerface <model> <images-dir> <output-dir> [max-side | xFACTOR]
-//!        widerface --time <model> <images-dir> <number-of-images> [max-side | xFACTOR]
+//! Usage: widerface <images-dir> <output-dir> [max-side | xFACTOR]
+//!        widerface --time <images-dir> <number-of-images> [max-side | xFACTOR]
 //!
 //! Images are used at their original size by default. They can also be resized to fit in a square of
 //! `max-side` pixels, or by a factor, such as `x2`. Predictions refer to the original image.
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use image::GrayImage;
+use image::RgbImage;
 use image::imageops::{FilterType, resize};
 use rustface::{Detector, ImageData};
 
@@ -39,8 +39,8 @@ impl Size {
     }
 
     /// Load an image, and return it with the factor by which it was resized.
-    fn load(self, path: &Path) -> Result<(GrayImage, f32)> {
-        let image = image::open(path)?.to_luma8();
+    fn load(self, path: &Path) -> Result<(RgbImage, f32)> {
+        let image = image::open(path)?.to_rgb8();
         let (width, height) = image.dimensions();
         let factor = match self {
             Size::Original => return Ok((image, 1.0)),
@@ -57,18 +57,18 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["--time", model, images, count, ref size @ ..] => time(
-            &*create_detector(model)?,
+        ["--time", images, count, ref size @ ..] => time(
+            &Detector::new(),
             &list_images(Path::new(images))?,
             count.parse()?,
             Size::parse(size.first().copied())?,
         ),
-        [model, images, output, ref size @ ..] => {
+        [images, output, ref size @ ..] => {
             // Nearly all detections are needed for a complete precision-recall curve.
-            let mut detector = create_detector(model)?;
-            detector.set_score_thresh(f64::MIN_POSITIVE);
+            let mut detector = Detector::new();
+            detector.set_score_threshold(0.02);
             predict(
-                &*detector,
+                &detector,
                 &list_images(Path::new(images))?,
                 Path::new(output),
                 Size::parse(size.first().copied())?,
@@ -76,10 +76,6 @@ fn main() -> Result<()> {
         }
         _ => Err("see the source of this example for its usage".into()),
     }
-}
-
-fn create_detector(model: &str) -> Result<Box<dyn Detector>> {
-    rustface::create_detector(model).map_err(|e| format!("{model}: {e}").into())
 }
 
 /// The images are in one directory for each type of event.
@@ -94,18 +90,19 @@ fn list_images(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(images)
 }
 
-fn predict(detector: &dyn Detector, images: &[PathBuf], output: &Path, size: Size) -> Result<()> {
+fn predict(detector: &Detector, images: &[PathBuf], output: &Path, size: Size) -> Result<()> {
     let next = AtomicUsize::new(0);
     let work = || -> Result<()> {
         while let Some(path) = images.get(next.fetch_add(1, Ordering::Relaxed)) {
             let (image, factor) = size.load(path)?;
-            let faces = detector.detect(&ImageData::new(&image, image.width(), image.height()));
+            let faces =
+                detector.detect(&ImageData::from_rgb(&image, image.width(), image.height()));
 
             let mut text = String::new();
             for face in faces {
                 let bbox = face.bbox();
-                let [x, y] = [bbox.x(), bbox.y()].map(|v| v as f32 / factor);
-                let [w, h] = [bbox.width(), bbox.height()].map(|v| v as f32 / factor);
+                let [x, y, w, h] =
+                    [bbox.x(), bbox.y(), bbox.width(), bbox.height()].map(|v| v / factor);
                 writeln!(text, "{x} {y} {w} {h} {}", face.score())?;
             }
             let event = path.parent().and_then(Path::file_name).ok_or("no event")?;
@@ -129,13 +126,13 @@ fn predict(detector: &dyn Detector, images: &[PathBuf], output: &Path, size: Siz
 }
 
 /// Measure the mean time for detection with the default settings, for images that are evenly spread over the set.
-fn time(detector: &dyn Detector, images: &[PathBuf], count: usize, size: Size) -> Result<()> {
+fn time(detector: &Detector, images: &[PathBuf], count: usize, size: Size) -> Result<()> {
     let mut total = Duration::ZERO;
     let step = (images.len() / count.max(1)).max(1);
     let sample: Vec<_> = images.iter().step_by(step).take(count).collect();
     for path in &sample {
         let (image, _) = size.load(path)?;
-        let image = ImageData::new(&image, image.width(), image.height());
+        let image = ImageData::from_rgb(&image, image.width(), image.height());
         let start = Instant::now();
         std::hint::black_box(detector.detect(&image));
         total += start.elapsed();

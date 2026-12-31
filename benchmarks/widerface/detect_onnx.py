@@ -156,7 +156,8 @@ DETECTORS = {
     "retinaface_r50": (RetinaFace, "retinaface_r50.onnx"),
     "yolov11n": (Yolo, "yolov11n-face.onnx"),
     "yolov11x": (Yolo, "yolov11x_adamcodd.onnx"),
-    "yunet": (YuNet, "yunet_2023mar.onnx"),
+    "yunet_n": (YuNet, "yunet_n.onnx"),
+    "yunet_s": (YuNet, "yunet_s.onnx"),
     "haar": (Haar, ""),
 }
 

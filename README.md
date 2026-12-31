@@ -2,12 +2,12 @@
 
 <p align="center"><strong>
 <sup>
-<br/>SeetaFace detection library for the Rust programming language
+<br/>Face detection library for the Rust programming language
 </sup>
 </strong></p>
 
 <p align="center">
-    <img src="https://atomashpolskiy.github.io/static/img/scientists.png" alt="Group photo with a rectangle around each face">
+    <img src="https://raw.githubusercontent.com/atomashpolskiy/rustface/master/assets/faces.jpg" alt="Group photo with a rectangle around each face">
     <i>Example of demo program output</i>
 </p>
 
@@ -30,67 +30,69 @@
     </a>
 </p>
 
-* **[SEETAFACE C++](https://github.com/seetaface/SeetaFaceEngine/tree/master/FaceDetection)** – Github repository for the original library
-* **[PYTHON BINDINGS](https://github.com/torchbox/rustface-py)** – call Rustface from Python code
-* **[LICENSE](https://github.com/atomashpolskiy/rustface/blob/master/LICENSE)** – licensed under permissive BSD 2-Clause
+Rustface finds faces in images, and the position of the eyes, nose and mouth of each face. It is an implementation of
+[YuNet](https://github.com/ShiqiYu/YuNet.train), a small neural network that is made to run on a CPU. The model is
+included, there is no unsafe code, and the only dependency is optional.
 
-## About
-
-SeetaFace Detection is an implementation of Funnel-Structured cascade, which is designed for **real-time** multi-view face detection. FuSt aims at a good trade-off between accuracy and speed by using a coarse-to-fine structure. It consists of multiple view-specific fast LAB cascade classifiers at early stages, followed by coarse Multilayer Perceptron (MLP) cascades at later stages. The final stage is one unified fine MLP cascade, processing all proposed windows in a centralized style. 
-
-[Read more...](https://github.com/seetaface/SeetaFaceEngine/tree/master/FaceDetection#seetaface-detection)
+Versions up to 0.2 use SeetaFace instead, which is faster but finds far fewer faces.
 
 ## Usage
 
 ```sh
 cargo add rustface
-cargo add image # or anything else that gives you the pixels of a grayscale image
+cargo add image # or anything else that gives you the pixels of an image
 ```
 
-Download the model: [`seeta_fd_frontal_v1.0.bin`](https://github.com/atomashpolskiy/rustface/blob/master/model/seeta_fd_frontal_v1.0.bin).
-
 ```rust,no_run
-use rustface::ImageData;
+use rustface::{Detector, ImageData};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut detector = rustface::create_detector("seeta_fd_frontal_v1.0.bin")?;
-    detector.set_score_thresh(2.0);
+    let detector = Detector::new();
+    let image = image::open("photo.jpg")?.to_rgb8();
 
-    let image = image::open("photo.jpg")?.to_luma8();
-    let (width, height) = image.dimensions();
-
-    for face in detector.detect(&ImageData::new(&image, width, height)) {
+    for face in detector.detect(&ImageData::from_rgb(&image, image.width(), image.height())) {
         println!("score {}, position {:?}", face.score(), face.bbox());
+        println!("nose at {:?}", face.landmarks().nose);
     }
     Ok(())
 }
 ```
 
-* To embed the model in your program, use `include_bytes!` and `rustface::read_model`.
-* Faces smaller than 40x40 pixels are not detected. Enlarge the image first if you need to find those.
-* If you only need larger faces, `set_min_face_size` makes detection a lot faster.
+* Faces have to be at least 10 to 20 pixels high. Enlarge the image first if you need to find smaller ones.
+* The time and memory that are needed are proportional to the number of pixels: about 400 MB for a photo of 12 megapixels.
+  Make large images smaller if you do not need to find small faces.
+* Use `set_score_threshold` to find more faces, at the cost of more false positives.
 
-See the [documentation](https://docs.rs/rustface) for the other settings.
+See the [documentation](https://docs.rs/rustface) for more information.
 
 ## Demo
 
 [`examples/image_demo.rs`](https://github.com/atomashpolskiy/rustface/blob/master/examples/image_demo.rs) draws a rectangle around each face, and saves the result to `faces.png`. Run it from a clone of this repository:
 
 ```sh
-cargo run --release --example image_demo model/seeta_fd_frontal_v1.0.bin assets/test/scientists.jpg
+cargo run --release --example image_demo assets/test/scientists.jpg
 ```
+
+## Accuracy
+
+Average precision (in %) on the [WIDER FACE](http://shuoyang1213.me/WIDERFACE/) validation set, and the time per image on
+an Apple M1 Pro. These images are 1024 pixels wide.
+
+| | Easy | Medium | Hard | 1 thread | 8 threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rustface | 90.8 | 89.3 | 81.1 | 60 ms | 20 ms |
+| Rustface, images resized to 640 pixels | 90.3 | 87.3 | 70.1 | 15 ms | 6 ms |
+| Rustface 0.2 (SeetaFace) | 69.4 | 59.3 | 27.2 | 34 ms | 8 ms |
+
+There is a [comparison with other detectors](https://github.com/atomashpolskiy/rustface/tree/master/benchmarks/widerface).
 
 ## Performance
 
-Time to find the 29 faces in `assets/test/scientists.jpg` (1666x1136 pixels) on an Apple M1 Pro, which has 8 cores:
-
-| | 1 thread | 8 threads |
-| --- | ---: | ---: |
-| Rustface 0.1.7 | 450 ms | 1000 ms |
-| Rustface 0.2.0 | 75 ms | 20 ms |
-
 Multiple threads are used by default, by means of [Rayon](https://github.com/rayon-rs/rayon). Set `RAYON_NUM_THREADS` to
 limit their number, or disable the default features of this crate to use a single thread and have no dependencies at all.
+
+By default, Rust does not use all instructions of x86 CPUs. If yours is not older than about 10 years, detection is faster
+when you compile your program with `RUSTFLAGS="-C target-cpu=x86-64-v3"`.
 
 Run the benchmarks using `cargo bench`.
 
@@ -108,12 +110,13 @@ Run the benchmarks using `cargo bench`.
 
   _Contributor. Added the switch from OpenCV to [Image](https://crates.io/crates/image)._
 
-This library is based on the following works:
-
-- Face detection method described in the paper: _"Funnel-structured cascade for multi-view face detection with alignment awareness, Shuzhe Wu, Meina Kan, Zhenliang He, Shiguang Shan, Xilin Chen. In Neurocomputing (under review)"_
-
-- [original C++ implementation](https://github.com/seetaface/SeetaFaceEngine/tree/master/FaceDetection)
+The neural network is described in the paper _["YuNet: A Tiny Millisecond-level Face
+Detector"](https://doi.org/10.1007/s11633-023-1423-y), Wei Wu, Hanyang Peng, Shiqi Yu. In Machine Intelligence Research,
+2023_.
 
 ## License
 
-Original SeetaFace Detection is released under the [BSD 2-Clause license](https://github.com/seetaface/SeetaFaceEngine/blob/master/LICENSE). This project is a derivative work and uses the same license as the original.
+Rustface is released under the [BSD 2-Clause license](https://github.com/atomashpolskiy/rustface/blob/master/LICENSE), and
+the [model](https://github.com/atomashpolskiy/rustface/blob/master/model/LICENSE) under the BSD 3-Clause license by Shiqi
+Yu. The model was trained on WIDER FACE, which is available for non-commercial use. It is not clear if that affects the
+model.

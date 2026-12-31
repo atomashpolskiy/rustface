@@ -1,3 +1,24 @@
+## Unreleased
+
+Uses the YuNet neural network instead of SeetaFace. It finds far more faces: at the default thresholds, the part of the
+faces in the hard subset of WIDER FACE that is found increases from 19% to 59%, with about the same precision (97%).
+
+Detection takes about twice as long for images at the same size. Use version 0.2 if speed is more important.
+
+**Breaking changes**
+* The model is included, so there is no need to load a file. `Detector::new` replaces `create_detector`,
+  `create_detector_with_model`, `load_model` and `read_model`.
+* `Detector` is a struct instead of a trait.
+* `ImageData::from_rgb` and `ImageData::from_gray` replace `ImageData::new`. Use the former if you can, as color images
+  give better results.
+* Scores are numbers from 0 to 1, and `set_score_threshold` replaces `set_score_thresh`.
+* Rectangles consist of floating-point numbers, and are not square.
+* Removed the other settings of the detector, and the methods that modify a `FaceInfo` or `Rectangle`.
+
+**Improvements**
+* `FaceInfo::landmarks` returns the positions of the eyes, nose and corners of the mouth.
+* Finds faces with a height of 10 to 20 pixels and up, instead of 40.
+
 ## 0.2.0 (2026-12-23)
 
 Detection is about 5 times faster on a single thread, and about 50 times with the default settings on a CPU with 8 cores.
