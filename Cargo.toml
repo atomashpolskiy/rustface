@@ -1,7 +1,7 @@
 [package]
 name = "rustface"
 description = "Face detection library, based on the YuNet neural network."
-version = "0.2.0"
+version = "0.3.0"
 repository = "https://github.com/atomashpolskiy/rustface"
 readme = "README.md"
 keywords = ["face", "detection", "yunet"]

@@ -1,4 +1,4 @@
-## Unreleased
+## 0.3.0 (2027-01-01)
 
 Uses the YuNet neural network instead of SeetaFace. It finds far more faces: at the default thresholds, the part of the
 faces in the hard subset of WIDER FACE that is found increases from 19% to 59%, with about the same precision (97%).
